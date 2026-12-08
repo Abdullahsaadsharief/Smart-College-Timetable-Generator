@@ -1,0 +1,160 @@
+{
+  "metadata": {
+    "college": "Department of Computer Science and Engineering",
+    "semester": "Semester 3",
+    "academic_year": "2026-2027"
+  },
+  "groups": [
+    {
+      "id": "CSE_3A",
+      "name": "CSE Semester 3 - Section A",
+      "size": 55
+    },
+    {
+      "id": "CSE_3B",
+      "name": "CSE Semester 3 - Section B",
+      "size": 50
+    }
+  ],
+  "slots": [
+    {"id": "MON_1", "day": "Monday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "MON_2", "day": "Monday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "MON_3", "day": "Monday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "MON_4", "day": "Monday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "TUE_1", "day": "Tuesday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "TUE_2", "day": "Tuesday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "TUE_3", "day": "Tuesday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "TUE_4", "day": "Tuesday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "WED_1", "day": "Wednesday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "WED_2", "day": "Wednesday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "WED_3", "day": "Wednesday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "WED_4", "day": "Wednesday", "period": 4, "start": "13:00", "end": "14:00"}
+  ],
+  "rooms": [
+    {
+      "id": "ROOM_101",
+      "name": "Lecture Hall 101",
+      "type": "classroom",
+      "capacity": 70,
+      "resources": ["projector", "whiteboard"],
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4"
+      ]
+    },
+    {
+      "id": "ROOM_102",
+      "name": "Lecture Hall 102",
+      "type": "classroom",
+      "capacity": 60,
+      "resources": ["projector", "whiteboard"],
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4"
+      ]
+    },
+    {
+      "id": "LAB_201",
+      "name": "Data Structures & Systems Lab",
+      "type": "lab",
+      "capacity": 60,
+      "resources": ["computers", "projector", "linux_lab"],
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4"
+      ]
+    }
+  ],
+  "faculty": [
+    {
+      "id": "FAC_01",
+      "name": "Dr. Ananya Rao",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3",
+        "WED_1", "WED_2", "WED_3"
+      ]
+    },
+    {
+      "id": "FAC_02",
+      "name": "Prof. Karthik Menon",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4"
+      ]
+    },
+    {
+      "id": "FAC_03",
+      "name": "Dr. Priya Nair",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4"
+      ]
+    }
+  ],
+  "subjects": [
+    {
+      "id": "DSA",
+      "name": "Data Structures and Algorithms",
+      "faculty_id": "FAC_01",
+      "group_id": "CSE_3A",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 55,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "DBMS",
+      "name": "Database Management Systems",
+      "faculty_id": "FAC_02",
+      "group_id": "CSE_3A",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 55,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "OS",
+      "name": "Operating Systems",
+      "faculty_id": "FAC_03",
+      "group_id": "CSE_3B",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 50,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "DSA_LAB",
+      "name": "Data Structures Laboratory",
+      "faculty_id": "FAC_01",
+      "group_id": "CSE_3A",
+      "weekly_sessions": 1,
+      "duration": 2,
+      "room_type": "lab",
+      "required_capacity": 55,
+      "required_resources": ["computers", "projector"]
+    },
+    {
+      "id": "OS_LAB",
+      "name": "Operating Systems Laboratory",
+      "faculty_id": "FAC_03",
+      "group_id": "CSE_3B",
+      "weekly_sessions": 1,
+      "duration": 2,
+      "room_type": "lab",
+      "required_capacity": 50,
+      "required_resources": ["computers", "linux_lab"]
+    }
+  ]
+}
