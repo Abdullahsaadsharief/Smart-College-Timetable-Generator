@@ -12,11 +12,13 @@ An interactive **Python + Streamlit** web application that automates college tim
 - **Conflict-Free Hard-Constraint Scheduling (CSP):** Enforces faculty availability, zero faculty/room/student-group clashes, room type & capacity matching, required equipment/resources, and consecutive periods for multi-period laboratory sessions.
 - **Probabilistic Soft-Preference Ranking (BBN):** Toggle **"Use BBN slot ranking"** in the sidebar to rank valid candidate slots using $P(\text{SlotQuality} = \text{good} \mid \text{evidence})$ computed from the current partial timetable.
 - **Independent Post-Scheduling Audit:** Every generated schedule is independently verified by `constraints.validate_timetable()` before being displayed or exported.
-- **Interactive Web Interface (`app.py`):**
-  - Dynamic Dashboard with live input health checks
-  - Editable Time Slots, Student Groups, Subjects, Faculty Availability, and Rooms/Labs (plus custom JSON upload)
-  - Dedicated **Bayesian Network (BBN)** view displaying the DAG structure and all three Conditional Probability Tables (CPTs)
-  - Per-session BBN scores, average BBN score, outdated-schedule detection on config/checkbox changes, weekly timetable grids, and CSV export
+- **Modern Interactive Web Interface (`app.py`):**
+  - Editorial light theme with high-contrast dark slate sidebar navigation and live hero status badges
+  - **Overview Dashboard** with KPI cards, live input validation banner, subject allocation & faculty load bars, and quick-action navigation
+  - **Slots & Groups / Subjects & Faculty / Rooms & Labs** featuring a visual Day × Period slot grid, subject cards with resource chips, a **Faculty Availability Matrix** heatmap (`✓` / `–`), facility cards, and custom JSON upload
+  - Dedicated **Bayesian Network (BBN)** page with a self-contained inline **vector SVG DAG diagram**, an **interactive live "What-If" Slot Score Calculator** (displaying all 4 marginalization terms), and **heatbar Conditional Probability Tables (CPTs)**
+  - **Generate Timetable** with one-click **Compare CSP vs. BBN Side-by-Side** benchmarking and instant outdated-schedule detection whenever inputs or **"Use BBN slot ranking"** change
+  - **Color-coded Weekly Timetable Grids** (filterable by Student Group, Faculty, Room, or Master Combined) displaying consecutive **`LAB 1/2` / `LAB 2/2`** badges, per-session BBN score pills, horizontal score bars, detailed table, and verified CSV export
 
 ---
 
@@ -59,10 +61,20 @@ $$P(\text{SlotQuality}=\text{good} \mid t, s, g, f) = \sum_{sc \in \{\text{high}
 
 ### Results on Default Dataset (`data/sample_data.json`)
 
-| Mode | Hard-Constraint Conflicts | Scheduled Sessions | Average BBN Slot Score |
-|---|---:|---:|---:|
-| CSP Backtracking Only (`use_bbn=False`) | 0 | 12 / 12 | `0.7940` |
-| **CSP + BBN Slot Ranking (`use_bbn=True`)** | **0** | **12 / 12** | **`0.8494`** |
+| Mode | Hard Conflicts | Sessions | Avg BBN Score | Min Session Score | Afternoon (P4) Sessions |
+|---|---:|---:|---:|---:|---:|
+| CSP Backtracking Only (`use_bbn=False`) | 0 | 12 / 12 | `0.7940` | `0.6690` | 6 *(4 lec + 2 lab)* |
+| **CSP + BBN Slot Ranking (`use_bbn=True`)** | **0** | **12 / 12** | **`0.8494` (`+6.98%`)** | **`0.7674` (`+14.71%`)** | **0 *(100% eliminated)*** |
+
+---
+
+## How to Use the App
+
+1. **Overview Dashboard:** Review live metrics from the default dataset (`data/sample_data.json`) or upload a custom JSON dataset in the sidebar.
+2. **Configure Inputs *(Optional)*:** Use **Slots & Groups**, **Subjects & Faculty**, and **Rooms & Labs** to edit working periods, courses, lab durations, room capacities, or faculty availability.
+3. **Explore the BBN:** Open **Bayesian Network (BBN)** to inspect the SVG DAG diagram, test scenarios live in the **Interactive Slot Score Calculator**, and browse all three heatbar CPT tables.
+4. **Generate & Compare:** Open **Generate Timetable**, click **Compare CSP vs. BBN Side-by-Side**, toggle **Use BBN slot ranking** in the left sidebar (an outdated-schedule warning appears automatically), and click **Generate / Regenerate Timetable**.
+5. **View Grids & Export CSV:** Filter the color-coded weekly timetable grid by Student Group, Faculty, Room, or Master view, inspect per-session BBN score bars, and click **Download Timetable CSV**.
 
 ---
 
