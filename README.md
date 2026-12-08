@@ -55,7 +55,7 @@ $$P(\text{SlotQuality}=\text{good} \mid t, s, g, f) = \sum_{sc \in \{\text{high}
 - **Multi-period labs:** The score is computed for each occupied period and averaged across all occupied periods.
 - **Worked comparison:**
   - Light-load morning lecture (`morning, lecture, light, light`): **$0.8822$**
-  - Heavy-load afternoon lecture (`afternoon, lecture, heavy, heavy`): **$0.3125$**
+  - Heavy-load afternoon lecture (`afternoon, lecture, heavy, heavy`): **$0.3282$**
 
 ### Results on Default Dataset (`data/sample_data.json`)
 
