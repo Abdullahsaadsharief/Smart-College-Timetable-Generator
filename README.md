@@ -1,5 +1,9 @@
 # Smart College Timetable Generator
 
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://smart-college-timetable-generator.streamlit.app/)
+
+**Live Web App:** https://smart-college-timetable-generator.streamlit.app/
+
 An interactive **Python + Streamlit** web application that automates college timetable generation by combining two Artificial Intelligence algorithms:
 
 1. **Constraint Satisfaction Problem (CSP) with Recursive Backtracking, MCV/LCV Heuristics, and Forward Checking** (`scheduler.py`, `constraints.py`) — strictly enforces all **hard constraints**.
