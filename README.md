@@ -4,7 +4,7 @@
 
 **Live Web App:** https://smart-college-timetable-generator.streamlit.app/
 
-An interactive **Python + Streamlit** web application that automates college timetable generation by combining two Artificial Intelligence algorithms:
+An interactive **Python + Streamlit** web application that automates college timetable generation by (edited) combining two Artificial Intelligence algorithms:
 
 1. **Constraint Satisfaction Problem (CSP) with Recursive Backtracking, MCV/LCV Heuristics, and Forward Checking** (`scheduler.py`, `constraints.py`) — strictly enforces all **hard constraints**.
 2. **Bayesian Belief Network (BBN)** (`bbn.py`) — models **soft scheduling preferences** in plain Python (no extra libraries) and ranks valid candidate time slots from highest to lowest comfort probability during backtracking search.
