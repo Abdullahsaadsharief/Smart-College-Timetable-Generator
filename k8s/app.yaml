@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: timetable
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: timetable}
+  template:
+    metadata:
+      labels: {app: timetable}
+    spec:
+      containers:
+        - name: timetable
+          image: timetable:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8501
+          readinessProbe:
+            httpGet: {path: /_stcore/health, port: 8501}
+            initialDelaySeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: timetable
+spec:
+  type: NodePort
+  selector: {app: timetable}
+  ports:
+    - port: 8501
+      targetPort: 8501
+      nodePort: 30501
