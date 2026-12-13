@@ -1,0 +1,238 @@
+{
+  "dataset_name": "Simulated Academic Scheduling Preference Dataset (Synthetic Fallback)",
+  "dataset_classification": "synthetic",
+  "is_real_world_data": false,
+  "academic_notice": "SYNTHETIC DATASET: Generated programmatically via stochastic latent-utility simulation because public timetabling benchmarks (ITC 2019, ITC 2007, XHSTT, UniTime/Purdue) do not contain observed StudentComfort, FacultyComfort, or SlotQuality labels. Does not prove real-world scheduling effectiveness; professor approval is required for academic acceptance.",
+  "generator_script": "scripts/generate_training_data.py",
+  "generator_mode": "independent_simulation",
+  "license": "MIT (Project-Generated Synthetic Data)",
+  "generated_at_utc": "2026-12-13T05:32:09.022993+00:00",
+  "random_seed": 42,
+  "split_method": "grouped_by_scenario_id (zero scenario overlap across train/validation/test)",
+  "record_counts": {
+    "total": 15000,
+    "training": 10000,
+    "validation": 2500,
+    "testing": 2500
+  },
+  "scenario_counts": {
+    "total": 750,
+    "training": 500,
+    "validation": 125,
+    "testing": 125
+  },
+  "evidence_cell_coverage_in_training": {
+    "covered": 54,
+    "total_possible": 54
+  },
+  "columns": [
+    "record_id",
+    "scenario_id",
+    "TimeOfDay",
+    "SessionType",
+    "GroupLoad",
+    "FacultyLoad",
+    "StudentComfort",
+    "FacultyComfort",
+    "SlotQuality"
+  ],
+  "bbn_variables": [
+    "TimeOfDay",
+    "SessionType",
+    "GroupLoad",
+    "FacultyLoad",
+    "StudentComfort",
+    "FacultyComfort",
+    "SlotQuality"
+  ],
+  "category_conventions": {
+    "TimeOfDay": "morning (periods 1-2), midday (period 3), afternoon (periods 4+)",
+    "SessionType": "lecture, lab",
+    "GroupLoad": "light (0-1 existing daily periods), medium (2), heavy (3+)",
+    "FacultyLoad": "light (0-1 existing daily periods), medium (2), heavy (3+)",
+    "StudentComfort": "high, low",
+    "FacultyComfort": "high, low",
+    "SlotQuality": "good, poor"
+  },
+  "simulation_assumptions": {
+    "generator_mode": "independent_simulation",
+    "records_per_scenario": 20,
+    "time_of_day_priors": {
+      "morning": 0.4,
+      "midday": 0.25,
+      "afternoon": 0.35
+    },
+    "session_type_priors": {
+      "lecture": 0.7,
+      "lab": 0.3
+    },
+    "group_load_priors": {
+      "light": 0.44,
+      "medium": 0.32,
+      "heavy": 0.24
+    },
+    "faculty_load_priors": {
+      "light": 0.46,
+      "medium": 0.32,
+      "heavy": 0.22
+    },
+    "student_utility": {
+      "intercept": 0.25,
+      "time_effects": {
+        "morning": 1.15,
+        "midday": 0.45,
+        "afternoon": -0.95
+      },
+      "session_effects": {
+        "lecture": 0.1,
+        "lab": 0.05
+      },
+      "group_load_effects": {
+        "light": 1.05,
+        "medium": 0.05,
+        "heavy": -1.35
+      },
+      "interaction_effects": {
+        "morning|lecture": 0.3,
+        "morning|lab": -0.1,
+        "midday|lecture": -0.05,
+        "midday|lab": 0.35,
+        "afternoon|lecture": -0.35,
+        "afternoon|lab": 0.85
+      },
+      "noise_std": 0.3
+    },
+    "faculty_utility": {
+      "intercept": 0.15,
+      "faculty_load_effects": {
+        "light": 1.75,
+        "medium": 0.35,
+        "heavy": -1.15
+      },
+      "noise_std": 0.25
+    },
+    "slot_quality_utility": {
+      "pair_logits": {
+        "high|high": 2.45,
+        "high|low": 0.55,
+        "low|high": 0.05,
+        "low|low": -1.95
+      },
+      "noise_std": 0.2
+    },
+    "min_coverage_per_evidence_cell": 10
+  },
+  "files": {
+    "raw": "data/raw/synthetic_scheduling_observations.csv",
+    "training": "data/processed/training_data.csv",
+    "validation": "data/processed/validation_data.csv",
+    "testing": "data/processed/testing_data.csv"
+  },
+  "checksums_sha256": {
+    "raw": "a601830e8842c5cd18582170ac9c946ee70ddc1d3a3522806fd1c0a18269c423",
+    "training": "4dd376d48609123576127e1eff986269dd0a29d1524f847d268e70509a04d3a0",
+    "validation": "e625f56336248c7f1c710e0f1b6e6c3ebf01c983d986533d58b93be991ea8266",
+    "testing": "b8c01683a5b22a23c43a487e210c6a2ab42d3902f2292d83727e78bf1fcd38dd"
+  },
+  "distributions": {
+    "training": {
+      "TimeOfDay": {
+        "morning": 3940,
+        "midday": 2564,
+        "afternoon": 3496
+      },
+      "SessionType": {
+        "lecture": 6933,
+        "lab": 3067
+      },
+      "GroupLoad": {
+        "light": 4392,
+        "medium": 3162,
+        "heavy": 2446
+      },
+      "FacultyLoad": {
+        "light": 4551,
+        "medium": 3249,
+        "heavy": 2200
+      },
+      "StudentComfort": {
+        "high": 6448,
+        "low": 3552
+      },
+      "FacultyComfort": {
+        "high": 6542,
+        "low": 3458
+      },
+      "SlotQuality": {
+        "good": 6653,
+        "poor": 3347
+      }
+    },
+    "validation": {
+      "TimeOfDay": {
+        "morning": 1054,
+        "midday": 607,
+        "afternoon": 839
+      },
+      "SessionType": {
+        "lecture": 1720,
+        "lab": 780
+      },
+      "GroupLoad": {
+        "light": 1104,
+        "medium": 794,
+        "heavy": 602
+      },
+      "FacultyLoad": {
+        "light": 1167,
+        "medium": 777,
+        "heavy": 556
+      },
+      "StudentComfort": {
+        "high": 1643,
+        "low": 857
+      },
+      "FacultyComfort": {
+        "high": 1642,
+        "low": 858
+      },
+      "SlotQuality": {
+        "good": 1668,
+        "poor": 832
+      }
+    },
+    "testing": {
+      "TimeOfDay": {
+        "morning": 944,
+        "midday": 664,
+        "afternoon": 892
+      },
+      "SessionType": {
+        "lecture": 1702,
+        "lab": 798
+      },
+      "GroupLoad": {
+        "light": 1095,
+        "medium": 815,
+        "heavy": 590
+      },
+      "FacultyLoad": {
+        "light": 1171,
+        "medium": 792,
+        "heavy": 537
+      },
+      "StudentComfort": {
+        "high": 1594,
+        "low": 906
+      },
+      "FacultyComfort": {
+        "high": 1618,
+        "low": 882
+      },
+      "SlotQuality": {
+        "good": 1650,
+        "poor": 850
+      }
+    }
+  }
+}

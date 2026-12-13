@@ -1,0 +1,262 @@
+{
+  "metadata": {
+    "college": "Department of Computer Science and Engineering (Extended Benchmark)",
+    "semester": "Semester 5",
+    "academic_year": "2026-2027"
+  },
+  "groups": [
+    {"id": "CSE_5A", "name": "CSE Semester 5 - Section A", "size": 60},
+    {"id": "CSE_5B", "name": "CSE Semester 5 - Section B", "size": 55},
+    {"id": "CSE_5C", "name": "CSE Semester 5 - Section C", "size": 50}
+  ],
+  "slots": [
+    {"id": "MON_1", "day": "Monday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "MON_2", "day": "Monday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "MON_3", "day": "Monday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "MON_4", "day": "Monday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "MON_5", "day": "Monday", "period": 5, "start": "14:00", "end": "15:00"},
+    {"id": "TUE_1", "day": "Tuesday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "TUE_2", "day": "Tuesday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "TUE_3", "day": "Tuesday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "TUE_4", "day": "Tuesday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "TUE_5", "day": "Tuesday", "period": 5, "start": "14:00", "end": "15:00"},
+    {"id": "WED_1", "day": "Wednesday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "WED_2", "day": "Wednesday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "WED_3", "day": "Wednesday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "WED_4", "day": "Wednesday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "WED_5", "day": "Wednesday", "period": 5, "start": "14:00", "end": "15:00"},
+    {"id": "THU_1", "day": "Thursday", "period": 1, "start": "09:00", "end": "10:00"},
+    {"id": "THU_2", "day": "Thursday", "period": 2, "start": "10:00", "end": "11:00"},
+    {"id": "THU_3", "day": "Thursday", "period": 3, "start": "11:00", "end": "12:00"},
+    {"id": "THU_4", "day": "Thursday", "period": 4, "start": "13:00", "end": "14:00"},
+    {"id": "THU_5", "day": "Thursday", "period": 5, "start": "14:00", "end": "15:00"}
+  ],
+  "rooms": [
+    {
+      "id": "ROOM_301",
+      "name": "Lecture Hall 301",
+      "type": "classroom",
+      "capacity": 70,
+      "resources": ["projector", "whiteboard"]
+    },
+    {
+      "id": "ROOM_302",
+      "name": "Lecture Hall 302",
+      "type": "classroom",
+      "capacity": 65,
+      "resources": ["projector", "whiteboard"]
+    },
+    {
+      "id": "ROOM_303",
+      "name": "Seminar Room 303",
+      "type": "classroom",
+      "capacity": 55,
+      "resources": ["projector"]
+    },
+    {
+      "id": "LAB_401",
+      "name": "AI & ML Systems Lab 401",
+      "type": "lab",
+      "capacity": 65,
+      "resources": ["computers", "gpu_workstations", "projector"]
+    },
+    {
+      "id": "LAB_402",
+      "name": "Computer Networks Lab 402",
+      "type": "lab",
+      "capacity": 60,
+      "resources": ["computers", "linux_lab", "projector"]
+    }
+  ],
+  "faculty": [
+    {
+      "id": "FAC_A",
+      "name": "Dr. Nirmala M. B",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4", "TUE_5",
+        "WED_1", "WED_2", "WED_3", "WED_4",
+        "THU_1", "THU_2", "THU_3", "THU_4"
+      ]
+    },
+    {
+      "id": "FAC_B",
+      "name": "Prof. Rohan Kulkarni",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4", "MON_5",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4",
+        "WED_1", "WED_2", "WED_3", "WED_4", "WED_5",
+        "THU_1", "THU_2", "THU_3", "THU_4", "THU_5"
+      ]
+    },
+    {
+      "id": "FAC_C",
+      "name": "Dr. Meera Shenoy",
+      "department": "CSE",
+      "available_slots": [
+        "MON_2", "MON_3", "MON_4", "MON_5",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4", "TUE_5",
+        "WED_1", "WED_2", "WED_3", "WED_4", "WED_5",
+        "THU_2", "THU_3", "THU_4", "THU_5"
+      ]
+    },
+    {
+      "id": "FAC_D",
+      "name": "Prof. Vikram Deshpande",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4", "MON_5",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4", "TUE_5",
+        "WED_1", "WED_2", "WED_3", "WED_4",
+        "THU_1", "THU_2", "THU_3", "THU_4", "THU_5"
+      ]
+    },
+    {
+      "id": "FAC_E",
+      "name": "Dr. Kavita Joshi",
+      "department": "CSE",
+      "available_slots": [
+        "MON_1", "MON_2", "MON_3", "MON_4", "MON_5",
+        "TUE_1", "TUE_2", "TUE_3", "TUE_4", "TUE_5",
+        "WED_1", "WED_2", "WED_3", "WED_4", "WED_5",
+        "THU_1", "THU_2", "THU_3", "THU_4", "THU_5"
+      ]
+    }
+  ],
+  "subjects": [
+    {
+      "id": "AIML",
+      "name": "Artificial Intelligence & Machine Learning",
+      "faculty_id": "FAC_A",
+      "group_id": "CSE_5A",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 60,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "AIML",
+      "name": "Artificial Intelligence & Machine Learning",
+      "faculty_id": "FAC_A",
+      "group_id": "CSE_5B",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 55,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "CN",
+      "name": "Computer Networks",
+      "faculty_id": "FAC_B",
+      "group_id": "CSE_5A",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 60,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "CN",
+      "name": "Computer Networks",
+      "faculty_id": "FAC_B",
+      "group_id": "CSE_5C",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 50,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "SE",
+      "name": "Software Engineering",
+      "faculty_id": "FAC_C",
+      "group_id": "CSE_5B",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 55,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "SE",
+      "name": "Software Engineering",
+      "faculty_id": "FAC_C",
+      "group_id": "CSE_5C",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 50,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "TOC",
+      "name": "Theory of Computation",
+      "faculty_id": "FAC_D",
+      "group_id": "CSE_5A",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 60,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "TOC",
+      "name": "Theory of Computation",
+      "faculty_id": "FAC_D",
+      "group_id": "CSE_5B",
+      "weekly_sessions": 3,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 55,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "CLOUD",
+      "name": "Cloud Computing",
+      "faculty_id": "FAC_E",
+      "group_id": "CSE_5C",
+      "weekly_sessions": 4,
+      "duration": 1,
+      "room_type": "classroom",
+      "required_capacity": 50,
+      "required_resources": ["projector"]
+    },
+    {
+      "id": "AIML_LAB",
+      "name": "AI & ML Laboratory",
+      "faculty_id": "FAC_A",
+      "group_id": "CSE_5A",
+      "weekly_sessions": 1,
+      "duration": 2,
+      "room_type": "lab",
+      "required_capacity": 60,
+      "required_resources": ["computers", "gpu_workstations"]
+    },
+    {
+      "id": "CN_LAB",
+      "name": "Computer Networks Laboratory",
+      "faculty_id": "FAC_B",
+      "group_id": "CSE_5B",
+      "weekly_sessions": 1,
+      "duration": 2,
+      "room_type": "lab",
+      "required_capacity": 55,
+      "required_resources": ["computers", "linux_lab"]
+    },
+    {
+      "id": "CLOUD_LAB",
+      "name": "Cloud & DevOps Laboratory",
+      "faculty_id": "FAC_E",
+      "group_id": "CSE_5C",
+      "weekly_sessions": 1,
+      "duration": 2,
+      "room_type": "lab",
+      "required_capacity": 50,
+      "required_resources": ["computers", "linux_lab"]
+    }
+  ]
+}

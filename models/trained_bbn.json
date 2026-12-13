@@ -1,0 +1,469 @@
+{
+  "schema_version": "1.0",
+  "model_source": "trained",
+  "model_version": "2.0.0-trained",
+  "network_structure": {
+    "nodes": {
+      "TimeOfDay": {
+        "role": "evidence",
+        "states": [
+          "morning",
+          "midday",
+          "afternoon"
+        ],
+        "parents": [],
+        "description": "Period bucket within the day: morning (1-2), midday (3), afternoon (4+)."
+      },
+      "SessionType": {
+        "role": "evidence",
+        "states": [
+          "lecture",
+          "lab"
+        ],
+        "parents": [],
+        "description": "Type of academic session: classroom lecture or practical lab."
+      },
+      "GroupLoad": {
+        "role": "evidence",
+        "states": [
+          "light",
+          "medium",
+          "heavy"
+        ],
+        "parents": [],
+        "description": "Periods the student group already has scheduled that day: light (0-1), medium (2), heavy (3+)."
+      },
+      "FacultyLoad": {
+        "role": "evidence",
+        "states": [
+          "light",
+          "medium",
+          "heavy"
+        ],
+        "parents": [],
+        "description": "Periods the faculty member already has scheduled that day: light (0-1), medium (2), heavy (3+)."
+      },
+      "StudentComfort": {
+        "role": "hidden",
+        "states": [
+          "high",
+          "low"
+        ],
+        "parents": [
+          "TimeOfDay",
+          "SessionType",
+          "GroupLoad"
+        ],
+        "description": "Latent student attentiveness and comfort given time, session type, and daily class load."
+      },
+      "FacultyComfort": {
+        "role": "hidden",
+        "states": [
+          "high",
+          "low"
+        ],
+        "parents": [
+          "FacultyLoad"
+        ],
+        "description": "Latent instructor teaching comfort given their existing daily teaching workload."
+      },
+      "SlotQuality": {
+        "role": "output",
+        "states": [
+          "good",
+          "poor"
+        ],
+        "parents": [
+          "StudentComfort",
+          "FacultyComfort"
+        ],
+        "description": "Overall suitability of the candidate slot combining student and faculty comfort."
+      }
+    },
+    "edges": [
+      [
+        "TimeOfDay",
+        "StudentComfort"
+      ],
+      [
+        "SessionType",
+        "StudentComfort"
+      ],
+      [
+        "GroupLoad",
+        "StudentComfort"
+      ],
+      [
+        "FacultyLoad",
+        "FacultyComfort"
+      ],
+      [
+        "StudentComfort",
+        "SlotQuality"
+      ],
+      [
+        "FacultyComfort",
+        "SlotQuality"
+      ]
+    ],
+    "cpt_row_counts": {
+      "StudentComfort": 18,
+      "FacultyComfort": 3,
+      "SlotQuality": 4,
+      "total": 25
+    }
+  },
+  "cpts": {
+    "StudentComfort": {
+      "morning|lecture|light": {
+        "high": 0.940447,
+        "low": 0.059553
+      },
+      "morning|lecture|medium": {
+        "high": 0.871549,
+        "low": 0.128451
+      },
+      "morning|lecture|heavy": {
+        "high": 0.610866,
+        "low": 0.389134
+      },
+      "morning|lab|light": {
+        "high": 0.902913,
+        "low": 0.097087
+      },
+      "morning|lab|medium": {
+        "high": 0.795062,
+        "low": 0.204938
+      },
+      "morning|lab|heavy": {
+        "high": 0.533981,
+        "low": 0.466019
+      },
+      "midday|lecture|light": {
+        "high": 0.864796,
+        "low": 0.135204
+      },
+      "midday|lecture|medium": {
+        "high": 0.710843,
+        "low": 0.289157
+      },
+      "midday|lecture|heavy": {
+        "high": 0.368159,
+        "low": 0.631841
+      },
+      "midday|lab|light": {
+        "high": 0.874652,
+        "low": 0.125348
+      },
+      "midday|lab|medium": {
+        "high": 0.739669,
+        "low": 0.260331
+      },
+      "midday|lab|heavy": {
+        "high": 0.451923,
+        "low": 0.548077
+      },
+      "afternoon|lecture|light": {
+        "high": 0.506002,
+        "low": 0.493998
+      },
+      "afternoon|lecture|medium": {
+        "high": 0.274485,
+        "low": 0.725515
+      },
+      "afternoon|lecture|heavy": {
+        "high": 0.081395,
+        "low": 0.918605
+      },
+      "afternoon|lab|light": {
+        "high": 0.792952,
+        "low": 0.207048
+      },
+      "afternoon|lab|medium": {
+        "high": 0.525223,
+        "low": 0.474777
+      },
+      "afternoon|lab|heavy": {
+        "high": 0.242188,
+        "low": 0.757812
+      }
+    },
+    "FacultyComfort": {
+      "light": {
+        "high": 0.864265,
+        "low": 0.135735
+      },
+      "medium": {
+        "high": 0.6235,
+        "low": 0.3765
+      },
+      "heavy": {
+        "high": 0.264759,
+        "low": 0.735241
+      }
+    },
+    "SlotQuality": {
+      "high|high": {
+        "good": 0.919466,
+        "poor": 0.080534
+      },
+      "high|low": {
+        "good": 0.621729,
+        "poor": 0.378271
+      },
+      "low|high": {
+        "good": 0.519796,
+        "poor": 0.480204
+      },
+      "low|low": {
+        "good": 0.144988,
+        "poor": 0.855012
+      }
+    }
+  },
+  "metadata": {
+    "model_version": "2.0.0-trained",
+    "training_status": "TRAINED",
+    "trained_at_utc": "2026-12-13T05:36:59.950626+00:00",
+    "training_algorithm": "Add-Alpha Smoothed Maximum Likelihood Estimation (Laplace Smoothing, alpha=1.0)",
+    "algorithm_code": "mle",
+    "estimator_note": "Add-alpha smoothing is a regularized/smoothed estimator rather than ordinary unsmoothed MLE.",
+    "dataset_name": "Simulated Academic Scheduling Preference Dataset (Synthetic Fallback)",
+    "dataset_origin": "data/processed",
+    "dataset_classification": "synthetic",
+    "is_real_world_data": false,
+    "academic_notice": "Model trained on SYNTHETIC simulated preference observations. Results demonstrate data-driven BBN parameter learning mechanics, not verified real-world survey accuracy. Professor confirmation is required for academic acceptance.",
+    "training_records": 10000,
+    "validation_records": 2500,
+    "testing_records": 2500,
+    "total_records": 15000,
+    "minimum_training_records_enforced": 10000,
+    "random_seed": 42,
+    "smoothing_alpha": 1.0,
+    "learned_cpt_rows": {
+      "StudentComfort": 18,
+      "FacultyComfort": 3,
+      "SlotQuality": 4,
+      "total": 25
+    },
+    "evidence_cells_covered_in_training": 54,
+    "network_structure": {
+      "nodes": {
+        "TimeOfDay": {
+          "role": "evidence",
+          "states": [
+            "morning",
+            "midday",
+            "afternoon"
+          ],
+          "parents": [],
+          "description": "Period bucket within the day: morning (1-2), midday (3), afternoon (4+)."
+        },
+        "SessionType": {
+          "role": "evidence",
+          "states": [
+            "lecture",
+            "lab"
+          ],
+          "parents": [],
+          "description": "Type of academic session: classroom lecture or practical lab."
+        },
+        "GroupLoad": {
+          "role": "evidence",
+          "states": [
+            "light",
+            "medium",
+            "heavy"
+          ],
+          "parents": [],
+          "description": "Periods the student group already has scheduled that day: light (0-1), medium (2), heavy (3+)."
+        },
+        "FacultyLoad": {
+          "role": "evidence",
+          "states": [
+            "light",
+            "medium",
+            "heavy"
+          ],
+          "parents": [],
+          "description": "Periods the faculty member already has scheduled that day: light (0-1), medium (2), heavy (3+)."
+        },
+        "StudentComfort": {
+          "role": "hidden",
+          "states": [
+            "high",
+            "low"
+          ],
+          "parents": [
+            "TimeOfDay",
+            "SessionType",
+            "GroupLoad"
+          ],
+          "description": "Latent student attentiveness and comfort given time, session type, and daily class load."
+        },
+        "FacultyComfort": {
+          "role": "hidden",
+          "states": [
+            "high",
+            "low"
+          ],
+          "parents": [
+            "FacultyLoad"
+          ],
+          "description": "Latent instructor teaching comfort given their existing daily teaching workload."
+        },
+        "SlotQuality": {
+          "role": "output",
+          "states": [
+            "good",
+            "poor"
+          ],
+          "parents": [
+            "StudentComfort",
+            "FacultyComfort"
+          ],
+          "description": "Overall suitability of the candidate slot combining student and faculty comfort."
+        }
+      },
+      "edges": [
+        [
+          "TimeOfDay",
+          "StudentComfort"
+        ],
+        [
+          "SessionType",
+          "StudentComfort"
+        ],
+        [
+          "GroupLoad",
+          "StudentComfort"
+        ],
+        [
+          "FacultyLoad",
+          "FacultyComfort"
+        ],
+        [
+          "StudentComfort",
+          "SlotQuality"
+        ],
+        [
+          "FacultyComfort",
+          "SlotQuality"
+        ]
+      ]
+    },
+    "dataset_checksums_sha256": {
+      "training": "4dd376d48609123576127e1eff986269dd0a29d1524f847d268e70509a04d3a0",
+      "testing": "b8c01683a5b22a23c43a487e210c6a2ab42d3902f2292d83727e78bf1fcd38dd"
+    },
+    "validation_warnings": [],
+    "learning_diagnostics": {
+      "StudentComfort_counts": {
+        "morning|lecture|light": {
+          "high": 1136,
+          "low": 71
+        },
+        "morning|lecture|medium": {
+          "high": 725,
+          "low": 106
+        },
+        "morning|lecture|heavy": {
+          "high": 415,
+          "low": 264
+        },
+        "morning|lab|light": {
+          "high": 464,
+          "low": 49
+        },
+        "morning|lab|medium": {
+          "high": 321,
+          "low": 82
+        },
+        "morning|lab|heavy": {
+          "high": 164,
+          "low": 143
+        },
+        "midday|lecture|light": {
+          "high": 677,
+          "low": 105
+        },
+        "midday|lecture|medium": {
+          "high": 412,
+          "low": 167
+        },
+        "midday|lecture|heavy": {
+          "high": 147,
+          "low": 253
+        },
+        "midday|lab|light": {
+          "high": 313,
+          "low": 44
+        },
+        "midday|lab|medium": {
+          "high": 178,
+          "low": 62
+        },
+        "midday|lab|heavy": {
+          "high": 93,
+          "low": 113
+        },
+        "afternoon|lecture|light": {
+          "high": 547,
+          "low": 534
+        },
+        "afternoon|lecture|medium": {
+          "high": 212,
+          "low": 562
+        },
+        "afternoon|lecture|heavy": {
+          "high": 48,
+          "low": 552
+        },
+        "afternoon|lab|light": {
+          "high": 359,
+          "low": 93
+        },
+        "afternoon|lab|medium": {
+          "high": 176,
+          "low": 159
+        },
+        "afternoon|lab|heavy": {
+          "high": 61,
+          "low": 193
+        }
+      },
+      "FacultyComfort_counts": {
+        "light": {
+          "high": 3934,
+          "low": 617
+        },
+        "medium": {
+          "high": 2026,
+          "low": 1223
+        },
+        "heavy": {
+          "high": 582,
+          "low": 1618
+        }
+      },
+      "SlotQuality_counts": {
+        "high|high": {
+          "good": 3858,
+          "poor": 337
+        },
+        "high|low": {
+          "good": 1401,
+          "poor": 852
+        },
+        "low|high": {
+          "good": 1220,
+          "poor": 1127
+        },
+        "low|low": {
+          "good": 174,
+          "poor": 1031
+        }
+      }
+    }
+  }
+}

@@ -9,13 +9,23 @@ faculty availability, consecutive lab periods), this module implements a pure-Py
 Bayesian Belief Network (BBN) to evaluate SOFT preferences and rank valid candidate
 time slots from most desirable to least desirable during backtracking search.
 
-IMPORTANT NOTE ON PROBABILITIES:
-All Conditional Probability Tables (CPTs) in this module are our own heuristic
-domain assumptions based on academic scheduling intuition (e.g., morning lectures
-and lighter daily workloads are more comfortable than heavy afternoon schedules).
-They are NOT learned or statistically estimated from historical data.
+Supports Three Explicit Scheduling Modes:
+  1. `csp_only`  — CSP backtracking without BBN ranking.
+  2. `heuristic` — CSP + original manually defined heuristic CPT assumptions.
+  3. `trained`   — CSP + data-trained CPTs loaded from `models/trained_bbn.json`
+                   (learned from >= 10,000 valid training records via `train_bbn.py`).
 
-Network Architecture (Directed Acyclic Graph):
+NOTE ON ORIGINAL HEURISTIC PROBABILITIES:
+`STUDENT_COMFORT_CPT`, `FACULTY_COMFORT_CPT`, and `SLOT_QUALITY_CPT` below preserve
+the original heuristic domain assumptions (NOT learned from data) for baseline
+comparison and reproducibility. When a validated trained model artifact exists at
+`models/trained_bbn.json`, the trained BBN is used as the preferred BBN model.
+When `mode="trained"` is explicitly requested and the trained artifact is missing,
+corrupt, or trained on fewer than 10,000 valid records, `TrainedBBNLoadError` is
+raised — this module NEVER silently substitutes heuristic CPTs while claiming the
+model is data-trained.
+
+Network Architecture (Directed Acyclic Graph — 7 Nodes, 6 Edges):
   Evidence Nodes (Observed from candidate slot, task, and current partial timetable):
     - TimeOfDay   in {"morning", "midday", "afternoon"}
         * morning:   periods 1-2
@@ -23,17 +33,11 @@ Network Architecture (Directed Acyclic Graph):
         * afternoon: periods 4+
     - SessionType in {"lecture", "lab"}
     - GroupLoad   in {"light", "medium", "heavy"}
-        (periods the student group already has scheduled that day)
-        * light:  0-1 periods
-        * medium: 2 periods
-        * heavy:  3+ periods
+        (periods the student group already has scheduled that day: 0-1, 2, 3+)
     - FacultyLoad in {"light", "medium", "heavy"}
-        (periods the faculty member already has scheduled that day)
-        * light:  0-1 periods
-        * medium: 2 periods
-        * heavy:  3+ periods
+        (periods the faculty member already has scheduled that day: 0-1, 2, 3+)
 
-  Hidden Nodes (Latent comfort factors marginalized out during inference):
+  Hidden / Intermediate Nodes (marginalized out during deployment inference):
     - StudentComfort in {"high", "low"} -> depends on (TimeOfDay, SessionType, GroupLoad)
     - FacultyComfort in {"high", "low"} -> depends on (FacultyLoad)
 
@@ -54,12 +58,31 @@ Multi-period Laboratory Sessions:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import copy
+import json
+import math
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 
 # ============================================================================
-# Node States & Network Structure Metadata
+# Mode Constants, Paths & Node States
 # ============================================================================
+
+BBN_MODE_CSP_ONLY = "csp_only"
+BBN_MODE_HEURISTIC = "heuristic"
+BBN_MODE_TRAINED = "trained"
+VALID_BBN_MODES: Tuple[str, ...] = (BBN_MODE_CSP_ONLY, BBN_MODE_HEURISTIC, BBN_MODE_TRAINED)
+
+MIN_REQUIRED_TRAINING_RECORDS = 10_000
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DEFAULT_MODELS_DIR = PROJECT_ROOT / "models"
+DEFAULT_TRAINED_MODEL_PATH = DEFAULT_MODELS_DIR / "trained_bbn.json"
+DEFAULT_TRAINING_METADATA_PATH = DEFAULT_MODELS_DIR / "training_metadata.json"
+DEFAULT_EVALUATION_METRICS_PATH = DEFAULT_MODELS_DIR / "evaluation_metrics.json"
 
 TIME_OF_DAY_STATES: Tuple[str, ...] = ("morning", "midday", "afternoon")
 SESSION_TYPE_STATES: Tuple[str, ...] = ("lecture", "lab")
@@ -123,60 +146,396 @@ BBN_EDGES: List[Tuple[str, str]] = [
 
 
 # ============================================================================
-# Conditional Probability Tables (CPTs)
-# NOTE: These probabilities are our own assumptions for academic timetable
-# preferences and are NOT learned from historical data.
+# Original Heuristic Conditional Probability Tables (Preserved for Baseline)
+# NOTE: These probabilities are our own domain assumptions and are NOT learned
+# from data. Learned parameters are loaded from `models/trained_bbn.json`.
 # ============================================================================
 
-# P(StudentComfort | TimeOfDay, SessionType, GroupLoad)
-# Key: (TimeOfDay, SessionType, GroupLoad) -> {"high": float, "low": float}
+# P(StudentComfort | TimeOfDay, SessionType, GroupLoad) — 18 rows
 STUDENT_COMFORT_CPT: Dict[Tuple[str, str, str], Dict[str, float]] = {
-    # Morning lectures: highest alertness when group load is light
     ("morning", "lecture", "light"):     {"high": 0.92, "low": 0.08},
     ("morning", "lecture", "medium"):    {"high": 0.76, "low": 0.24},
     ("morning", "lecture", "heavy"):     {"high": 0.50, "low": 0.50},
-    # Morning labs: strong hands-on focus
     ("morning", "lab", "light"):         {"high": 0.86, "low": 0.14},
     ("morning", "lab", "medium"):        {"high": 0.72, "low": 0.28},
     ("morning", "lab", "heavy"):         {"high": 0.46, "low": 0.54},
 
-    # Midday lectures: good focus, slightly below early morning
     ("midday", "lecture", "light"):      {"high": 0.80, "low": 0.20},
     ("midday", "lecture", "medium"):     {"high": 0.64, "low": 0.36},
     ("midday", "lecture", "heavy"):      {"high": 0.38, "low": 0.62},
-    # Midday labs: practical work remains comfortable around midday
     ("midday", "lab", "light"):          {"high": 0.82, "low": 0.18},
     ("midday", "lab", "medium"):         {"high": 0.68, "low": 0.32},
     ("midday", "lab", "heavy"):          {"high": 0.42, "low": 0.58},
 
-    # Afternoon lectures: post-lunch fatigue lowers lecture comfort, especially under heavy load
     ("afternoon", "lecture", "light"):   {"high": 0.58, "low": 0.42},
     ("afternoon", "lecture", "medium"):  {"high": 0.40, "low": 0.60},
     ("afternoon", "lecture", "heavy"):   {"high": 0.18, "low": 0.82},
-    # Afternoon labs: interactive lab work holds attention better than afternoon theory lectures
     ("afternoon", "lab", "light"):       {"high": 0.74, "low": 0.26},
     ("afternoon", "lab", "medium"):      {"high": 0.58, "low": 0.42},
     ("afternoon", "lab", "heavy"):       {"high": 0.34, "low": 0.66},
 }
 
-# P(FacultyComfort | FacultyLoad)
-# Key: FacultyLoad -> {"high": float, "low": float}
-# Our own assumption (not learned from data): faculty comfort decreases as same-day periods rise.
+# P(FacultyComfort | FacultyLoad) — 3 rows
 FACULTY_COMFORT_CPT: Dict[str, Dict[str, float]] = {
     "light":  {"high": 0.90, "low": 0.10},
     "medium": {"high": 0.68, "low": 0.32},
     "heavy":  {"high": 0.32, "low": 0.68},
 }
 
-# P(SlotQuality | StudentComfort, FacultyComfort)
-# Key: (StudentComfort, FacultyComfort) -> {"good": float, "poor": float}
-# Our own assumption (not learned from data): a slot is best when both students and faculty are comfortable.
+# P(SlotQuality | StudentComfort, FacultyComfort) — 4 rows
 SLOT_QUALITY_CPT: Dict[Tuple[str, str], Dict[str, float]] = {
     ("high", "high"): {"good": 0.95, "poor": 0.05},
     ("high", "low"):  {"good": 0.60, "poor": 0.40},
     ("low", "high"):  {"good": 0.55, "poor": 0.45},
     ("low", "low"):   {"good": 0.10, "poor": 0.90},
 }
+
+# Explicit aliases emphasizing these are the original heuristic baseline tables
+HEURISTIC_STUDENT_COMFORT_CPT = STUDENT_COMFORT_CPT
+HEURISTIC_FACULTY_COMFORT_CPT = FACULTY_COMFORT_CPT
+HEURISTIC_SLOT_QUALITY_CPT = SLOT_QUALITY_CPT
+
+
+# ============================================================================
+# BBN Model Container, Validation & Serialization
+# ============================================================================
+
+class TrainedBBNLoadError(RuntimeError):
+    """Raised when a trained BBN artifact is missing, malformed, or invalid."""
+
+
+def validate_cpt_bundle(
+    student_comfort_cpt: Dict[Tuple[str, str, str], Dict[str, float]],
+    faculty_comfort_cpt: Dict[str, Dict[str, float]],
+    slot_quality_cpt: Dict[Tuple[str, str], Dict[str, float]],
+    tolerance: float = 1e-4,
+) -> None:
+    """
+    Validates that all 25 CPT rows (18 + 3 + 4) exist, contain valid probabilities
+    in [0.0, 1.0], and sum to 1.0 within `tolerance`.
+    Raises `ValueError` on any violation.
+    """
+    expected_sc_keys = {
+        (t, s, g)
+        for t in TIME_OF_DAY_STATES
+        for s in SESSION_TYPE_STATES
+        for g in LOAD_STATES
+    }
+    if set(student_comfort_cpt.keys()) != expected_sc_keys:
+        missing = sorted(expected_sc_keys - set(student_comfort_cpt.keys()))
+        extra = sorted(set(student_comfort_cpt.keys()) - expected_sc_keys)
+        raise ValueError(
+            f"StudentComfort CPT must contain all 18 parent combinations "
+            f"(missing={missing[:5]}, extra={extra[:5]})."
+        )
+    for key, dist in student_comfort_cpt.items():
+        if not isinstance(dist, dict) or set(dist.keys()) != set(COMFORT_STATES):
+            raise ValueError(f"StudentComfort CPT row {key!r} must have states {COMFORT_STATES}.")
+        total = 0.0
+        for st_name, prob in dist.items():
+            if isinstance(prob, bool) or not isinstance(prob, (int, float)) or not math.isfinite(prob):
+                raise ValueError(f"Non-finite probability for StudentComfort[{key}][{st_name}]: {prob!r}.")
+            if prob < 0.0 or prob > 1.0:
+                raise ValueError(f"Out-of-range probability for StudentComfort[{key}][{st_name}]: {prob}.")
+            total += float(prob)
+        if abs(total - 1.0) > tolerance:
+            raise ValueError(f"StudentComfort[{key}] probabilities sum to {total:.6f}, expected 1.0.")
+
+    expected_fc_keys = set(LOAD_STATES)
+    if set(faculty_comfort_cpt.keys()) != expected_fc_keys:
+        raise ValueError(
+            f"FacultyComfort CPT must contain exactly states {LOAD_STATES}, "
+            f"got {sorted(faculty_comfort_cpt.keys())}."
+        )
+    for key, dist in faculty_comfort_cpt.items():
+        if not isinstance(dist, dict) or set(dist.keys()) != set(COMFORT_STATES):
+            raise ValueError(f"FacultyComfort CPT row {key!r} must have states {COMFORT_STATES}.")
+        total = 0.0
+        for st_name, prob in dist.items():
+            if isinstance(prob, bool) or not isinstance(prob, (int, float)) or not math.isfinite(prob):
+                raise ValueError(f"Non-finite probability for FacultyComfort[{key}][{st_name}]: {prob!r}.")
+            if prob < 0.0 or prob > 1.0:
+                raise ValueError(f"Out-of-range probability for FacultyComfort[{key}][{st_name}]: {prob}.")
+            total += float(prob)
+        if abs(total - 1.0) > tolerance:
+            raise ValueError(f"FacultyComfort[{key}] probabilities sum to {total:.6f}, expected 1.0.")
+
+    expected_sq_keys = {(sc, fc) for sc in COMFORT_STATES for fc in COMFORT_STATES}
+    if set(slot_quality_cpt.keys()) != expected_sq_keys:
+        raise ValueError(
+            f"SlotQuality CPT must contain all 4 parent combinations, "
+            f"got {sorted(slot_quality_cpt.keys())}."
+        )
+    for key, dist in slot_quality_cpt.items():
+        if not isinstance(dist, dict) or set(dist.keys()) != set(SLOT_QUALITY_STATES):
+            raise ValueError(f"SlotQuality CPT row {key!r} must have states {SLOT_QUALITY_STATES}.")
+        total = 0.0
+        for st_name, prob in dist.items():
+            if isinstance(prob, bool) or not isinstance(prob, (int, float)) or not math.isfinite(prob):
+                raise ValueError(f"Non-finite probability for SlotQuality[{key}][{st_name}]: {prob!r}.")
+            if prob < 0.0 or prob > 1.0:
+                raise ValueError(f"Out-of-range probability for SlotQuality[{key}][{st_name}]: {prob}.")
+            total += float(prob)
+        if abs(total - 1.0) > tolerance:
+            raise ValueError(f"SlotQuality[{key}] probabilities sum to {total:.6f}, expected 1.0.")
+
+
+@dataclass
+class BBNModel:
+    """
+    Immutable-style container for a 7-node Bayesian Belief Network's CPT tables
+    and provenance metadata (`heuristic` or `trained`).
+    """
+    student_comfort_cpt: Dict[Tuple[str, str, str], Dict[str, float]]
+    faculty_comfort_cpt: Dict[str, Dict[str, float]]
+    slot_quality_cpt: Dict[Tuple[str, str], Dict[str, float]]
+    model_source: str = BBN_MODE_HEURISTIC
+    model_version: str = "1.0.0-heuristic"
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        validate_cpt_bundle(
+            self.student_comfort_cpt,
+            self.faculty_comfort_cpt,
+            self.slot_quality_cpt,
+        )
+
+    @property
+    def is_trained(self) -> bool:
+        return self.model_source == BBN_MODE_TRAINED
+
+    @property
+    def total_cpt_rows(self) -> int:
+        return (
+            len(self.student_comfort_cpt)
+            + len(self.faculty_comfort_cpt)
+            + len(self.slot_quality_cpt)
+        )
+
+    def to_serializable_dict(self) -> Dict[str, Any]:
+        """Serializes CPT dictionaries with stringified pipe-delimited keys for JSON storage."""
+        return {
+            "schema_version": "1.0",
+            "model_source": self.model_source,
+            "model_version": self.model_version,
+            "network_structure": {
+                "nodes": copy.deepcopy(BBN_STRUCTURE),
+                "edges": [list(edge) for edge in BBN_EDGES],
+                "cpt_row_counts": {
+                    "StudentComfort": len(self.student_comfort_cpt),
+                    "FacultyComfort": len(self.faculty_comfort_cpt),
+                    "SlotQuality": len(self.slot_quality_cpt),
+                    "total": self.total_cpt_rows,
+                },
+            },
+            "cpts": {
+                "StudentComfort": {
+                    f"{t}|{s}|{g}": {"high": float(p["high"]), "low": float(p["low"])}
+                    for (t, s, g), p in self.student_comfort_cpt.items()
+                },
+                "FacultyComfort": {
+                    fl: {"high": float(p["high"]), "low": float(p["low"])}
+                    for fl, p in self.faculty_comfort_cpt.items()
+                },
+                "SlotQuality": {
+                    f"{sc}|{fc}": {"good": float(p["good"]), "poor": float(p["poor"])}
+                    for (sc, fc), p in self.slot_quality_cpt.items()
+                },
+            },
+            "metadata": copy.deepcopy(self.metadata),
+        }
+
+    @classmethod
+    def from_serializable_dict(cls, payload: Dict[str, Any]) -> "BBNModel":
+        """Deserializes and strictly validates a saved JSON BBN model payload."""
+        if not isinstance(payload, dict):
+            raise TrainedBBNLoadError("BBN artifact JSON must be a top-level object.")
+
+        cpts = payload.get("cpts")
+        if not isinstance(cpts, dict):
+            raise TrainedBBNLoadError("BBN artifact is missing required 'cpts' section.")
+
+        raw_sc = cpts.get("StudentComfort")
+        raw_fc = cpts.get("FacultyComfort")
+        raw_sq = cpts.get("SlotQuality")
+        if not isinstance(raw_sc, dict) or not isinstance(raw_fc, dict) or not isinstance(raw_sq, dict):
+            raise TrainedBBNLoadError(
+                "BBN artifact 'cpts' must include 'StudentComfort', 'FacultyComfort', and 'SlotQuality'."
+            )
+
+        sc_cpt: Dict[Tuple[str, str, str], Dict[str, float]] = {}
+        for k, v in raw_sc.items():
+            parts = str(k).split("|")
+            if len(parts) != 3:
+                raise TrainedBBNLoadError(f"Malformed StudentComfort key: {k!r}.")
+            sc_cpt[(parts[0], parts[1], parts[2])] = {
+                "high": float(v["high"]),
+                "low": float(v["low"]),
+            }
+
+        fc_cpt: Dict[str, Dict[str, float]] = {}
+        for k, v in raw_fc.items():
+            fc_cpt[str(k)] = {"high": float(v["high"]), "low": float(v["low"])}
+
+        sq_cpt: Dict[Tuple[str, str], Dict[str, float]] = {}
+        for k, v in raw_sq.items():
+            parts = str(k).split("|")
+            if len(parts) != 2:
+                raise TrainedBBNLoadError(f"Malformed SlotQuality key: {k!r}.")
+            sq_cpt[(parts[0], parts[1])] = {
+                "good": float(v["good"]),
+                "poor": float(v["poor"]),
+            }
+
+        try:
+            validate_cpt_bundle(sc_cpt, fc_cpt, sq_cpt)
+        except ValueError as exc:
+            raise TrainedBBNLoadError(f"Invalid CPT probabilities in model artifact: {exc}") from exc
+
+        return cls(
+            student_comfort_cpt=sc_cpt,
+            faculty_comfort_cpt=fc_cpt,
+            slot_quality_cpt=sq_cpt,
+            model_source=str(payload.get("model_source", BBN_MODE_TRAINED)),
+            model_version=str(payload.get("model_version", "unknown")),
+            metadata=copy.deepcopy(payload.get("metadata") or {}),
+        )
+
+
+_HEURISTIC_MODEL_SINGLETON: Optional[BBNModel] = None
+_TRAINED_MODEL_CACHE: Dict[str, Tuple[int, BBNModel]] = {}
+
+
+def clear_trained_bbn_cache() -> None:
+    """Clears cached trained BBN artifacts (useful for tests and hot-reloading)."""
+    _TRAINED_MODEL_CACHE.clear()
+
+
+def get_heuristic_bbn() -> BBNModel:
+    """Returns the preserved original manually defined heuristic BBN model."""
+    global _HEURISTIC_MODEL_SINGLETON
+    if _HEURISTIC_MODEL_SINGLETON is None:
+        _HEURISTIC_MODEL_SINGLETON = BBNModel(
+            student_comfort_cpt=copy.deepcopy(STUDENT_COMFORT_CPT),
+            faculty_comfort_cpt=copy.deepcopy(FACULTY_COMFORT_CPT),
+            slot_quality_cpt=copy.deepcopy(SLOT_QUALITY_CPT),
+            model_source=BBN_MODE_HEURISTIC,
+            model_version="1.0.0-heuristic",
+            metadata={
+                "training_algorithm": "Manual Domain Heuristic Assumptions (Not Learned From Data)",
+                "dataset_classification": "none_heuristic",
+                "training_records": 0,
+                "note": "Original manually defined CPT assumptions preserved for baseline comparison.",
+            },
+        )
+    return _HEURISTIC_MODEL_SINGLETON
+
+
+def load_trained_bbn(
+    model_path: Union[str, Path] = DEFAULT_TRAINED_MODEL_PATH,
+    require_min_records: int = MIN_REQUIRED_TRAINING_RECORDS,
+    use_cache: bool = True,
+) -> BBNModel:
+    """
+    Loads and strictly validates a saved data-trained BBN model artifact.
+
+    Raises `TrainedBBNLoadError` if the file is missing, unreadable, corrupt,
+    has invalid/incomplete CPTs, is not marked as trained, or was trained on
+    fewer than `require_min_records` valid training observations.
+    """
+    path = Path(model_path).resolve()
+    if not path.exists() or not path.is_file():
+        raise TrainedBBNLoadError(
+            f"Trained BBN model file not found at '{path}'. "
+            "Run `python train_bbn.py` to train and save the BBN artifact."
+        )
+
+    mtime_ns = path.stat().st_mtime_ns
+    cache_key = f"{path}::{require_min_records}"
+    if use_cache and cache_key in _TRAINED_MODEL_CACHE:
+        cached_mtime, cached_model = _TRAINED_MODEL_CACHE[cache_key]
+        if cached_mtime == mtime_ns:
+            return cached_model
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise TrainedBBNLoadError(f"Failed to parse trained BBN JSON '{path}': {exc}") from exc
+
+    model = BBNModel.from_serializable_dict(payload)
+    if model.model_source != BBN_MODE_TRAINED:
+        raise TrainedBBNLoadError(
+            f"Artifact '{path}' has model_source={model.model_source!r}, expected {BBN_MODE_TRAINED!r}."
+        )
+
+    trained_count = int(model.metadata.get("training_records", 0) or 0)
+    if trained_count < require_min_records:
+        raise TrainedBBNLoadError(
+            f"Trained BBN artifact '{path}' reports only {trained_count:,} training records, "
+            f"which is below the required minimum of {require_min_records:,}."
+        )
+
+    if use_cache:
+        _TRAINED_MODEL_CACHE[cache_key] = (mtime_ns, model)
+    return model
+
+
+def get_trained_bbn_status(
+    model_path: Union[str, Path] = DEFAULT_TRAINED_MODEL_PATH,
+) -> Tuple[bool, Optional[BBNModel], Optional[str]]:
+    """
+    Non-throwing helper returning `(is_available, trained_model_or_none, warning_or_none)`.
+    """
+    try:
+        model = load_trained_bbn(model_path=model_path)
+        return True, model, None
+    except TrainedBBNLoadError as exc:
+        return False, None, str(exc)
+
+
+def resolve_bbn_model(
+    mode: str = BBN_MODE_TRAINED,
+    model_path: Union[str, Path] = DEFAULT_TRAINED_MODEL_PATH,
+) -> BBNModel:
+    """
+    Resolves a `BBNModel` for the requested mode:
+      - `'heuristic'`: returns the preserved original heuristic CPT model.
+      - `'trained'`:   loads the saved trained BBN artifact; raises `TrainedBBNLoadError`
+                       if missing or invalid (never silently pretends heuristic is trained).
+      - `'auto'`:      prefers the trained BBN when a valid artifact exists; otherwise emits
+                       a `UserWarning` and returns the heuristic model explicitly tagged as
+                       `model_source='heuristic'`.
+    """
+    normalized = str(mode).strip().lower()
+    if normalized == BBN_MODE_HEURISTIC:
+        return get_heuristic_bbn()
+    if normalized == BBN_MODE_TRAINED:
+        return load_trained_bbn(model_path=model_path)
+    if normalized == "auto":
+        ok, trained, err = get_trained_bbn_status(model_path=model_path)
+        if ok and trained is not None:
+            return trained
+        warnings.warn(
+            f"Data-trained BBN unavailable ({err}). Falling back to original heuristic CPTs.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return get_heuristic_bbn()
+    raise ValueError(
+        f"Invalid BBN model mode {mode!r}. Expected 'trained', 'heuristic', or 'auto'."
+    )
+
+
+def _get_default_inference_model() -> BBNModel:
+    """
+    Resolves the preferred BBN model for legacy/default calls when `model=None`.
+    Prefers the validated trained artifact when present; otherwise returns the
+    heuristic model cleanly.
+    """
+    ok, trained, _ = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+    if ok and trained is not None:
+        return trained
+    return get_heuristic_bbn()
 
 
 # ============================================================================
@@ -263,26 +622,35 @@ def infer_slot_quality_distribution(
     session_type: str,
     group_load: str,
     faculty_load: str,
+    model: Optional[BBNModel] = None,
 ) -> Dict[str, float]:
     """
     Computes the exact posterior distribution P(SlotQuality | evidence) by
     marginalizing (summing) over both hidden nodes: StudentComfort and FacultyComfort.
+
+    If `model` is provided, uses that `BBNModel`'s CPTs (`heuristic` or `trained`);
+    otherwise uses the active default model (trained BBN if saved and valid, else heuristic).
     """
+    active = model if model is not None else _get_default_inference_model()
+    sc_cpt = active.student_comfort_cpt
+    fc_cpt = active.faculty_comfort_cpt
+    sq_cpt = active.slot_quality_cpt
+
     sc_key = (time_of_day, session_type, group_load)
-    if sc_key not in STUDENT_COMFORT_CPT:
+    if sc_key not in sc_cpt:
         raise ValueError(f"Invalid StudentComfort parent evidence tuple: {sc_key!r}.")
-    if faculty_load not in FACULTY_COMFORT_CPT:
+    if faculty_load not in fc_cpt:
         raise ValueError(f"Invalid FacultyLoad state: {faculty_load!r}.")
 
-    p_student = STUDENT_COMFORT_CPT[sc_key]
-    p_faculty = FACULTY_COMFORT_CPT[faculty_load]
+    p_student = sc_cpt[sc_key]
+    p_faculty = fc_cpt[faculty_load]
 
     p_good = 0.0
     p_poor = 0.0
     for sc_state in COMFORT_STATES:
         for fc_state in COMFORT_STATES:
             joint_hidden_prob = p_student[sc_state] * p_faculty[fc_state]
-            sq_dist = SLOT_QUALITY_CPT[(sc_state, fc_state)]
+            sq_dist = sq_cpt[(sc_state, fc_state)]
             p_good += sq_dist["good"] * joint_hidden_prob
             p_poor += sq_dist["poor"] * joint_hidden_prob
 
@@ -297,6 +665,7 @@ def predict_slot_quality(
     session_type: str,
     group_load: str,
     faculty_load: str,
+    model: Optional[BBNModel] = None,
 ) -> float:
     """
     Returns P(SlotQuality = 'good' | TimeOfDay, SessionType, GroupLoad, FacultyLoad)
@@ -307,6 +676,7 @@ def predict_slot_quality(
         session_type=session_type,
         group_load=group_load,
         faculty_load=faculty_load,
+        model=model,
     )["good"]
 
 
@@ -398,14 +768,12 @@ def _resolve_candidate_day_and_periods(
     Extracts `(day, occupied_periods)` from a candidate slot, sequence of slots,
     `_CandidatePlacement`, or `ScheduledAssignment`.
     """
-    # Case 1: _CandidatePlacement or object with `spanned_slots`
     spanned = _extract_attr(slot_or_slots, "spanned_slots", default=None)
     if isinstance(spanned, (list, tuple)) and spanned:
         day = str(_extract_attr(spanned[0], "day", default="") or "").strip()
         periods = [int(_extract_attr(s, "period", default=1)) for s in spanned]
         return day, periods
 
-    # Case 2: Explicit list/tuple of TimeSlot objects or slot dicts
     if isinstance(slot_or_slots, (list, tuple)):
         if not slot_or_slots:
             raise ValueError("Candidate slot sequence cannot be empty.")
@@ -413,20 +781,17 @@ def _resolve_candidate_day_and_periods(
         periods = [int(_extract_attr(s, "period", default=1)) for s in slot_or_slots]
         return day, periods
 
-    # Case 3: Task carries `consecutive_slots` (populated by scheduler.py for multi-period tasks)
     consec = _extract_attr(task, "consecutive_slots", default=None)
     if isinstance(consec, (list, tuple)) and len(consec) > 0:
         day = str(_extract_attr(consec[0], "day", default="") or "").strip()
         periods = [int(_extract_attr(s, "period", default=1)) for s in consec]
         return day, periods
 
-    # Case 4: ScheduledAssignment or dict with `periods` list
     explicit_periods = _extract_attr(slot_or_slots, "periods", default=None)
     if isinstance(explicit_periods, (list, tuple)) and len(explicit_periods) > 0:
         day = _resolve_entry_day(slot_or_slots, slot_lookup=slot_lookup)
         return day, [int(p) for p in explicit_periods]
 
-    # Case 5: Single TimeSlot / dict
     day = str(_extract_attr(slot_or_slots, "day", default="") or "").strip()
     period = int(_extract_attr(slot_or_slots, "period", default=1))
     duration = int(_extract_attr(task, "duration", default=1))
@@ -442,6 +807,7 @@ def score_slot(
     slot_or_slots: Any,
     room_or_timetable: Any = None,
     timetable: Optional[Sequence[Any]] = None,
+    model: Optional[BBNModel] = None,
 ) -> float:
     """
     Slot-scoring callback compatible with `scheduler.generate_timetable(..., slot_scorer=score_slot)`.
@@ -460,6 +826,8 @@ def score_slot(
             active_timetable = ()
     else:
         active_timetable = timetable
+
+    active_model = model if model is not None else _get_default_inference_model()
 
     task_id = str(_extract_attr(task, "task_id", "id", default="") or "").strip() or None
     student_group = str(_extract_attr(task, "student_group", "group_id", "group", default="") or "").strip()
@@ -485,15 +853,35 @@ def score_slot(
             session_type=session_type,
             group_load=group_load,
             faculty_load=faculty_load,
+            model=active_model,
         )
         for period in occupied_periods
     ]
     return round(sum(period_scores) / len(period_scores), 6)
 
 
+def make_slot_scorer(model: BBNModel) -> Callable[..., float]:
+    """Returns a `scheduler.py`-compatible slot scorer bound to a specific `BBNModel`."""
+    def _bound_scorer(
+        task: Any,
+        slot_or_slots: Any,
+        room_or_timetable: Any = None,
+        timetable: Optional[Sequence[Any]] = None,
+    ) -> float:
+        return score_slot(
+            task=task,
+            slot_or_slots=slot_or_slots,
+            room_or_timetable=room_or_timetable,
+            timetable=timetable,
+            model=model,
+        )
+    return _bound_scorer
+
+
 def evaluate_timetable_sessions(
     timetable: Sequence[Any],
     slots: Optional[Sequence[Dict[str, Any]]] = None,
+    model: Optional[BBNModel] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], float]:
     """
     Evaluates the BBN score and evidence states for every session in a completed
@@ -503,10 +891,12 @@ def evaluate_timetable_sessions(
     Returns:
         `(per_task_details, average_score)` where `per_task_details` maps `task_id` to
         a dictionary with `bbn_score`, `time_of_day`, `session_type`, `group_load`,
-        and `faculty_load`, and `average_score` is the mean BBN score across all sessions.
+        `faculty_load`, and `model_source`, and `average_score` is the mean BBN score.
     """
     if not timetable:
         return {}, 0.0
+
+    active_model = model if model is not None else _get_default_inference_model()
 
     slot_lookup: Dict[str, Any] = {}
     for s in (slots or []):
@@ -547,6 +937,7 @@ def evaluate_timetable_sessions(
                 session_type=session_type,
                 group_load=group_load,
                 faculty_load=faculty_load,
+                model=active_model,
             )
             for tod in tods
         ]
@@ -561,6 +952,7 @@ def evaluate_timetable_sessions(
             "session_type": session_type,
             "group_load": f"{group_load} ({group_count})",
             "faculty_load": f"{faculty_load} ({faculty_count})",
+            "model_source": active_model.model_source,
         }
 
     avg_score = round(sum(scores) / len(scores), 4) if scores else 0.0

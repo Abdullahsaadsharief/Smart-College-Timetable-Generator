@@ -1,0 +1,547 @@
+{
+  "evaluated_at_utc": "2026-12-13T05:37:02.903171+00:00",
+  "dataset_classification": "synthetic",
+  "is_synthetic_evaluation": true,
+  "evaluation_notice": "SYNTHETIC EVALUATION NOTICE: These metrics measure held-out predictive performance on simulated scheduling preference observations, NOT verified real-world student or faculty survey data.",
+  "inference_inputs_used": [
+    "TimeOfDay",
+    "SessionType",
+    "GroupLoad",
+    "FacultyLoad"
+  ],
+  "hidden_nodes_marginalized": [
+    "StudentComfort",
+    "FacultyComfort"
+  ],
+  "target_variable": "SlotQuality",
+  "default_classification_threshold": 0.5,
+  "split_sizes": {
+    "training": 10000,
+    "validation": 2500,
+    "testing": 2500
+  },
+  "models": {
+    "majority_baseline": {
+      "n_samples": 2500,
+      "positive_class": "good",
+      "threshold": 0.5,
+      "accuracy": 0.66,
+      "precision": 0.66,
+      "recall": 1.0,
+      "f1_score": 0.795181,
+      "brier_score": 0.224428,
+      "log_loss": 0.641098,
+      "roc_auc": 0.5,
+      "ece": 0.0053,
+      "confusion_matrix": {
+        "tp": 1650,
+        "fp": 850,
+        "tn": 0,
+        "fn": 0
+      },
+      "calibration_bins": [
+        {
+          "bin_label": "0.0-0.1",
+          "bin_lower": 0.0,
+          "bin_upper": 0.1,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.1-0.2",
+          "bin_lower": 0.1,
+          "bin_upper": 0.2,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.2-0.3",
+          "bin_lower": 0.2,
+          "bin_upper": 0.3,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.3-0.4",
+          "bin_lower": 0.3,
+          "bin_upper": 0.4,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.4-0.5",
+          "bin_lower": 0.4,
+          "bin_upper": 0.5,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.5-0.6",
+          "bin_lower": 0.5,
+          "bin_upper": 0.6,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.6-0.7",
+          "bin_lower": 0.6,
+          "bin_upper": 0.7,
+          "count": 2500,
+          "mean_predicted_prob": 0.6653,
+          "empirical_positive_rate": 0.66,
+          "abs_gap": 0.0053
+        },
+        {
+          "bin_label": "0.7-0.8",
+          "bin_lower": 0.7,
+          "bin_upper": 0.8,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.8-0.9",
+          "bin_lower": 0.8,
+          "bin_upper": 0.9,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.9-1.0",
+          "bin_lower": 0.9,
+          "bin_upper": 1.0,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        }
+      ],
+      "model_source": "majority_baseline",
+      "majority_class": "good",
+      "train_positive_rate": 0.6653
+    },
+    "heuristic_bbn": {
+      "n_samples": 2500,
+      "positive_class": "good",
+      "threshold": 0.5,
+      "accuracy": 0.676,
+      "precision": 0.68245,
+      "recall": 0.952121,
+      "f1_score": 0.79504,
+      "brier_score": 0.211339,
+      "log_loss": 0.612064,
+      "roc_auc": 0.64701,
+      "ece": 0.027762,
+      "confusion_matrix": {
+        "tp": 1571,
+        "fp": 731,
+        "tn": 119,
+        "fn": 79
+      },
+      "calibration_bins": [
+        {
+          "bin_label": "0.0-0.1",
+          "bin_lower": 0.0,
+          "bin_upper": 0.1,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.1-0.2",
+          "bin_lower": 0.1,
+          "bin_upper": 0.2,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.2-0.3",
+          "bin_lower": 0.2,
+          "bin_upper": 0.3,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.3-0.4",
+          "bin_lower": 0.3,
+          "bin_upper": 0.4,
+          "count": 28,
+          "mean_predicted_prob": 0.32824,
+          "empirical_positive_rate": 0.214286,
+          "abs_gap": 0.113954
+        },
+        {
+          "bin_label": "0.4-0.5",
+          "bin_lower": 0.4,
+          "bin_upper": 0.5,
+          "count": 170,
+          "mean_predicted_prob": 0.450915,
+          "empirical_positive_rate": 0.429412,
+          "abs_gap": 0.021504
+        },
+        {
+          "bin_label": "0.5-0.6",
+          "bin_lower": 0.5,
+          "bin_upper": 0.6,
+          "count": 445,
+          "mean_predicted_prob": 0.566408,
+          "empirical_positive_rate": 0.559551,
+          "abs_gap": 0.006857
+        },
+        {
+          "bin_label": "0.6-0.7",
+          "bin_lower": 0.6,
+          "bin_upper": 0.7,
+          "count": 661,
+          "mean_predicted_prob": 0.659014,
+          "empirical_positive_rate": 0.608169,
+          "abs_gap": 0.050845
+        },
+        {
+          "bin_label": "0.7-0.8",
+          "bin_lower": 0.7,
+          "bin_upper": 0.8,
+          "count": 589,
+          "mean_predicted_prob": 0.746381,
+          "empirical_positive_rate": 0.724958,
+          "abs_gap": 0.021424
+        },
+        {
+          "bin_label": "0.8-0.9",
+          "bin_lower": 0.8,
+          "bin_upper": 0.9,
+          "count": 607,
+          "mean_predicted_prob": 0.834069,
+          "empirical_positive_rate": 0.812191,
+          "abs_gap": 0.021878
+        },
+        {
+          "bin_label": "0.9-1.0",
+          "bin_lower": 0.9,
+          "bin_upper": 1.0,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        }
+      ],
+      "model_source": "heuristic",
+      "model_version": "1.0.0-heuristic"
+    },
+    "trained_bbn": {
+      "n_samples": 2500,
+      "positive_class": "good",
+      "threshold": 0.5,
+      "accuracy": 0.6788,
+      "precision": 0.695612,
+      "recall": 0.912727,
+      "f1_score": 0.789515,
+      "brier_score": 0.208521,
+      "log_loss": 0.605555,
+      "roc_auc": 0.657826,
+      "ece": 0.008784,
+      "confusion_matrix": {
+        "tp": 1506,
+        "fp": 659,
+        "tn": 191,
+        "fn": 144
+      },
+      "calibration_bins": [
+        {
+          "bin_label": "0.0-0.1",
+          "bin_lower": 0.0,
+          "bin_upper": 0.1,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.1-0.2",
+          "bin_lower": 0.1,
+          "bin_upper": 0.2,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        },
+        {
+          "bin_label": "0.2-0.3",
+          "bin_lower": 0.2,
+          "bin_upper": 0.3,
+          "count": 28,
+          "mean_predicted_prob": 0.281365,
+          "empirical_positive_rate": 0.214286,
+          "abs_gap": 0.067079
+        },
+        {
+          "bin_label": "0.3-0.4",
+          "bin_lower": 0.3,
+          "bin_upper": 0.4,
+          "count": 56,
+          "mean_predicted_prob": 0.365531,
+          "empirical_positive_rate": 0.357143,
+          "abs_gap": 0.008388
+        },
+        {
+          "bin_label": "0.4-0.5",
+          "bin_lower": 0.4,
+          "bin_upper": 0.5,
+          "count": 251,
+          "mean_predicted_prob": 0.465623,
+          "empirical_positive_rate": 0.47012,
+          "abs_gap": 0.004496
+        },
+        {
+          "bin_label": "0.5-0.6",
+          "bin_lower": 0.5,
+          "bin_upper": 0.6,
+          "count": 422,
+          "mean_predicted_prob": 0.560149,
+          "empirical_positive_rate": 0.554502,
+          "abs_gap": 0.005646
+        },
+        {
+          "bin_label": "0.6-0.7",
+          "bin_lower": 0.6,
+          "bin_upper": 0.7,
+          "count": 714,
+          "mean_predicted_prob": 0.654065,
+          "empirical_positive_rate": 0.659664,
+          "abs_gap": 0.005599
+        },
+        {
+          "bin_label": "0.7-0.8",
+          "bin_lower": 0.7,
+          "bin_upper": 0.8,
+          "count": 636,
+          "mean_predicted_prob": 0.761025,
+          "empirical_positive_rate": 0.751572,
+          "abs_gap": 0.009453
+        },
+        {
+          "bin_label": "0.8-0.9",
+          "bin_lower": 0.8,
+          "bin_upper": 0.9,
+          "count": 393,
+          "mean_predicted_prob": 0.83738,
+          "empirical_positive_rate": 0.821883,
+          "abs_gap": 0.015497
+        },
+        {
+          "bin_label": "0.9-1.0",
+          "bin_lower": 0.9,
+          "bin_upper": 1.0,
+          "count": 0,
+          "mean_predicted_prob": null,
+          "empirical_positive_rate": null,
+          "abs_gap": null
+        }
+      ],
+      "model_source": "trained",
+      "model_version": "2.0.0-trained"
+    }
+  },
+  "validation_threshold_analysis": {
+    "tuned_threshold_on_validation": 0.3,
+    "validation_f1_at_tuned_threshold": 0.802418,
+    "validation_accuracy_at_tuned_threshold": 0.6732,
+    "test_metrics_at_validation_tuned_threshold": {
+      "threshold": 0.3,
+      "accuracy": 0.6664,
+      "precision": 0.665049,
+      "recall": 0.996364,
+      "f1_score": 0.797671,
+      "confusion_matrix": {
+        "tp": 1644,
+        "fp": 828,
+        "tn": 22,
+        "fn": 6
+      }
+    }
+  },
+  "scheduling_comparisons": {
+    "sample_data": {
+      "dataset_label": "Default CSE Sem 3 Dataset (data/sample_data.json \u2014 12 sessions, 3 days)",
+      "reference_scoring_note": "All three schedules are evaluated under BOTH shared reference models (Trained BBN and Heuristic BBN) plus model-independent workload/time-of-day counts to avoid invalid cross-calibration comparisons.",
+      "modes": {
+        "csp_only": {
+          "mode": "csp_only",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 12,
+          "required_sessions": 12,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 12,
+          "candidates_tested": 512,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 76.153,
+          "morning_sessions": 4,
+          "midday_sessions": 2,
+          "afternoon_sessions": 6,
+          "max_group_daily_periods": 3,
+          "mean_group_daily_periods": 2.333,
+          "max_faculty_daily_periods": 3,
+          "mean_faculty_daily_periods": 1.75,
+          "shared_trained_ref_avg_score": 0.7611,
+          "shared_trained_ref_min_score": 0.5815,
+          "shared_heuristic_ref_avg_score": 0.794,
+          "shared_heuristic_ref_min_score": 0.669
+        },
+        "heuristic": {
+          "mode": "heuristic",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 12,
+          "required_sessions": 12,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 12,
+          "candidates_tested": 523,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 101.675,
+          "morning_sessions": 9,
+          "midday_sessions": 3,
+          "afternoon_sessions": 0,
+          "max_group_daily_periods": 3,
+          "mean_group_daily_periods": 2.333,
+          "max_faculty_daily_periods": 2,
+          "mean_faculty_daily_periods": 1.556,
+          "shared_trained_ref_avg_score": 0.8285,
+          "shared_trained_ref_min_score": 0.7605,
+          "shared_heuristic_ref_avg_score": 0.8494,
+          "shared_heuristic_ref_min_score": 0.7674
+        },
+        "trained": {
+          "mode": "trained",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 12,
+          "required_sessions": 12,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 12,
+          "candidates_tested": 523,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 80.863,
+          "morning_sessions": 9,
+          "midday_sessions": 3,
+          "afternoon_sessions": 0,
+          "max_group_daily_periods": 3,
+          "mean_group_daily_periods": 2.333,
+          "max_faculty_daily_periods": 2,
+          "mean_faculty_daily_periods": 1.556,
+          "shared_trained_ref_avg_score": 0.8285,
+          "shared_trained_ref_min_score": 0.7605,
+          "shared_heuristic_ref_avg_score": 0.8494,
+          "shared_heuristic_ref_min_score": 0.7674
+        }
+      }
+    },
+    "demanding_sample_data": {
+      "dataset_label": "Extended CSE Sem 5 Dataset (data/demanding_sample_data.json \u2014 35 sessions, 4 days, 3 sections)",
+      "reference_scoring_note": "All three schedules are evaluated under BOTH shared reference models (Trained BBN and Heuristic BBN) plus model-independent workload/time-of-day counts to avoid invalid cross-calibration comparisons.",
+      "modes": {
+        "csp_only": {
+          "mode": "csp_only",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 35,
+          "required_sessions": 35,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 35,
+          "candidates_tested": 4300,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 799.61,
+          "morning_sessions": 12,
+          "midday_sessions": 2,
+          "afternoon_sessions": 21,
+          "max_group_daily_periods": 5,
+          "mean_group_daily_periods": 3.167,
+          "max_faculty_daily_periods": 4,
+          "mean_faculty_daily_periods": 2.0,
+          "shared_trained_ref_avg_score": 0.6936,
+          "shared_trained_ref_min_score": 0.5023,
+          "shared_heuristic_ref_avg_score": 0.7383,
+          "shared_heuristic_ref_min_score": 0.5788
+        },
+        "heuristic": {
+          "mode": "heuristic",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 35,
+          "required_sessions": 35,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 35,
+          "candidates_tested": 4321,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 868.044,
+          "morning_sessions": 21,
+          "midday_sessions": 12,
+          "afternoon_sessions": 2,
+          "max_group_daily_periods": 4,
+          "mean_group_daily_periods": 3.167,
+          "max_faculty_daily_periods": 3,
+          "mean_faculty_daily_periods": 2.0,
+          "shared_trained_ref_avg_score": 0.7923,
+          "shared_trained_ref_min_score": 0.5023,
+          "shared_heuristic_ref_avg_score": 0.8118,
+          "shared_heuristic_ref_min_score": 0.5788
+        },
+        "trained": {
+          "mode": "trained",
+          "is_valid_and_successful": true,
+          "status_code": "SUCCESS",
+          "hard_constraint_violations": 0,
+          "scheduled_sessions": 35,
+          "required_sessions": 35,
+          "unscheduled_sessions": 0,
+          "nodes_explored": 35,
+          "candidates_tested": 4321,
+          "backtracks": 0,
+          "forward_check_prunings": 0,
+          "execution_time_ms": 810.117,
+          "morning_sessions": 21,
+          "midday_sessions": 12,
+          "afternoon_sessions": 2,
+          "max_group_daily_periods": 4,
+          "mean_group_daily_periods": 3.167,
+          "max_faculty_daily_periods": 3,
+          "mean_faculty_daily_periods": 2.0,
+          "shared_trained_ref_avg_score": 0.7923,
+          "shared_trained_ref_min_score": 0.5023,
+          "shared_heuristic_ref_avg_score": 0.8118,
+          "shared_heuristic_ref_min_score": 0.5788
+        }
+      }
+    }
+  }
+}

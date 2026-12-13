@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import html
 import json
+from pathlib import Path
 from typing import Any, Dict, List, MutableMapping, Optional, Sequence, Tuple
 
 import pandas as pd
@@ -33,19 +34,36 @@ except ImportError:  # Allows importing state controller in headless test enviro
 
 from bbn import (
     BBN_EDGES,
+    BBN_MODE_CSP_ONLY,
+    BBN_MODE_HEURISTIC,
+    BBN_MODE_TRAINED,
     BBN_STRUCTURE,
     COMFORT_STATES,
+    DEFAULT_EVALUATION_METRICS_PATH,
+    DEFAULT_TRAINED_MODEL_PATH,
+    DEFAULT_TRAINING_METADATA_PATH,
     FACULTY_COMFORT_CPT,
     LOAD_STATES,
     SESSION_TYPE_STATES,
     SLOT_QUALITY_CPT,
     STUDENT_COMFORT_CPT,
     TIME_OF_DAY_STATES,
+    BBNModel,
     evaluate_timetable_sessions,
+    get_heuristic_bbn,
+    get_trained_bbn_status,
     infer_slot_quality_distribution,
 )
 from constraints import validate_input_data
-from data import load_sample_data
+from data import load_data_from_json, load_sample_data
+from evaluate_bbn import (
+    DEFAULT_DATASET_META_PATH,
+    DEFAULT_DEMANDING_DATA_PATH,
+    DEFAULT_TEST_CSV,
+    DEFAULT_TRAIN_CSV,
+    DEFAULT_VAL_CSV,
+    compare_scheduling_modes,
+)
 from timetable_utils import (
     CANONICAL_DAY_ORDER,
     PipelineExecutionOutcome,
@@ -163,6 +181,8 @@ class TimetableSessionStateManager:
             self.store["enable_forward_checking"] = True
         if "use_bbn" not in self.store:
             self.store["use_bbn"] = False
+        if "bbn_source" not in self.store:
+            self.store["bbn_source"] = BBN_MODE_TRAINED
         if "active_section" not in self.store:
             self.store["active_section"] = "Dashboard"
         if "comparison_snapshot" not in self.store:
@@ -172,9 +192,28 @@ class TimetableSessionStateManager:
     def use_bbn(self) -> bool:
         return bool(self.store.get("use_bbn", False))
 
+    @property
+    def bbn_mode(self) -> str:
+        """Returns active scheduling mode: 'csp_only', 'trained', or 'heuristic'."""
+        if not self.use_bbn:
+            return BBN_MODE_CSP_ONLY
+        src = str(self.store.get("bbn_source", BBN_MODE_TRAINED)).strip().lower()
+        return src if src in (BBN_MODE_TRAINED, BBN_MODE_HEURISTIC) else BBN_MODE_TRAINED
+
     def set_use_bbn(self, enabled: bool) -> None:
         """Toggles BBN slot ranking; changes `current_signature()` so prior results become outdated."""
         self.store["use_bbn"] = bool(enabled)
+
+    def set_bbn_mode(self, mode: str) -> None:
+        """Sets explicit scheduling mode ('csp_only', 'heuristic', or 'trained')."""
+        norm = str(mode).strip().lower()
+        if norm == BBN_MODE_CSP_ONLY:
+            self.store["use_bbn"] = False
+        elif norm in (BBN_MODE_HEURISTIC, BBN_MODE_TRAINED):
+            self.store["use_bbn"] = True
+            self.store["bbn_source"] = norm
+        else:
+            raise ValueError(f"Unsupported BBN mode: {mode!r}.")
 
     @property
     def raw_data(self) -> Dict[str, Any]:
@@ -187,7 +226,8 @@ class TimetableSessionStateManager:
     def current_signature(self) -> str:
         return compute_config_signature(
             self.raw_data,
-            use_bbn=bool(self.store.get("use_bbn", False)),
+            use_bbn=self.use_bbn,
+            bbn_mode=self.bbn_mode,
         )
 
     def is_result_outdated(self) -> bool:
@@ -367,7 +407,8 @@ class TimetableSessionStateManager:
             "raw_data": self.raw_data,
             "max_nodes": int(self.store.get("max_nodes", 50_000)),
             "enable_forward_checking": bool(self.store.get("enable_forward_checking", True)),
-            "use_bbn": bool(self.store.get("use_bbn", False)),
+            "use_bbn": self.use_bbn,
+            "bbn_mode": self.bbn_mode,
         }
         if custom_scheduler_fn is not None:
             kwargs["scheduler_fn"] = custom_scheduler_fn
@@ -400,40 +441,56 @@ def build_bbn_structure_dataframe() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def build_bbn_cpt_dataframes() -> Dict[str, pd.DataFrame]:
-    """Converts the three BBN Conditional Probability Tables into readable DataFrames."""
+def build_bbn_cpt_dataframes(model: Optional[BBNModel] = None) -> Dict[str, pd.DataFrame]:
+    """
+    Converts the three BBN Conditional Probability Tables into readable DataFrames.
+    Uses `model`'s CPTs when supplied, or the preserved original heuristic CPTs by default.
+    """
+    sc_cpt = model.student_comfort_cpt if model is not None else STUDENT_COMFORT_CPT
+    fc_cpt = model.faculty_comfort_cpt if model is not None else FACULTY_COMFORT_CPT
+    sq_cpt = model.slot_quality_cpt if model is not None else SLOT_QUALITY_CPT
+
     sc_rows = [
         {
             "TimeOfDay": tod,
             "SessionType": stype,
             "GroupLoad": gload,
-            "P(StudentComfort = high)": probs["high"],
-            "P(StudentComfort = low)": probs["low"],
+            "P(StudentComfort = high)": round(float(probs["high"]), 4),
+            "P(StudentComfort = low)": round(float(probs["low"]), 4),
         }
-        for (tod, stype, gload), probs in STUDENT_COMFORT_CPT.items()
+        for (tod, stype, gload), probs in sc_cpt.items()
     ]
     fc_rows = [
         {
             "FacultyLoad": fload,
-            "P(FacultyComfort = high)": probs["high"],
-            "P(FacultyComfort = low)": probs["low"],
+            "P(FacultyComfort = high)": round(float(probs["high"]), 4),
+            "P(FacultyComfort = low)": round(float(probs["low"]), 4),
         }
-        for fload, probs in FACULTY_COMFORT_CPT.items()
+        for fload, probs in fc_cpt.items()
     ]
     sq_rows = [
         {
             "StudentComfort": sc,
             "FacultyComfort": fc,
-            "P(SlotQuality = good)": probs["good"],
-            "P(SlotQuality = poor)": probs["poor"],
+            "P(SlotQuality = good)": round(float(probs["good"]), 4),
+            "P(SlotQuality = poor)": round(float(probs["poor"]), 4),
         }
-        for (sc, fc), probs in SLOT_QUALITY_CPT.items()
+        for (sc, fc), probs in sq_cpt.items()
     ]
     return {
         "StudentComfort": pd.DataFrame(sc_rows),
         "FacultyComfort": pd.DataFrame(fc_rows),
         "SlotQuality": pd.DataFrame(sq_rows),
     }
+
+
+def _load_json_artifact_safe(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.exists() or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
 
 
 # ============================================================================
@@ -586,10 +643,12 @@ section[data-testid="stSidebar"] input[type="number"] {
 }
 
 section[data-testid="stSidebar"] [data-baseweb="input"],
-section[data-testid="stSidebar"] [data-baseweb="base-input"] {
+section[data-testid="stSidebar"] [data-baseweb="base-input"],
+section[data-testid="stSidebar"] [data-baseweb="select"] > div {
   background: #151F32 !important;
   border-color: #2A3B5E !important;
   border-radius: 9px !important;
+  color: #F8FAFC !important;
 }
 
 section[data-testid="stSidebar"] [data-testid="stNumberInputStepDown"],
@@ -1681,50 +1740,168 @@ def _render_visual_timetable_grid(
     )
 
 
-def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
-    """Renders the SVG DAG, optional live What-If calculator, node table, and heatbar CPTs."""
-    _html(
-        '<div style="background:#F8FAFC; border:1px solid #CBD5E1; border-left:4px solid #4F46E5; '
-        'border-radius:10px; padding:0.78rem 1rem; margin-bottom:1rem; font-size:0.84rem; color:#334155;">'
-        '<strong>Modeling Note:</strong> All Conditional Probability Tables (CPTs) below are our own '
-        '<em>heuristic domain assumptions</em> for academic comfort preferences — they are <strong>not</strong> '
-        'learned from historical data. CSP backtracking strictly enforces all hard constraints; '
-        'the BBN only ranks valid candidate slots.</div>'
+def _render_cpt_comparison_tables(trained_model: BBNModel, heuristic_model: BBNModel) -> None:
+    """Renders Original Heuristic vs. Data-Trained CPT side-by-side tables with deltas and counts."""
+    diag = trained_model.metadata.get("learning_diagnostics") or {}
+    sc_counts = diag.get("StudentComfort_counts") or {}
+    fc_counts = diag.get("FacultyComfort_counts") or {}
+    sq_counts = diag.get("SlotQuality_counts") or {}
+
+    t_sc, t_fc, t_sq = st.tabs(
+        [
+            "StudentComfort Comparison (18 rows)",
+            "FacultyComfort Comparison (3 rows)",
+            "SlotQuality Comparison (4 rows)",
+        ]
     )
+
+    with t_sc:
+        rows_h: List[str] = []
+        for (t, s, g), h_probs in heuristic_model.student_comfort_cpt.items():
+            tr_probs = trained_model.student_comfort_cpt[(t, s, g)]
+            delta = tr_probs["high"] - h_probs["high"]
+            sign = "+" if delta >= 0 else ""
+            d_color = "#059669" if abs(delta) < 0.05 else ("#0284C7" if delta > 0 else "#D97706")
+            cnt = sc_counts.get(f"{t}|{s}|{g}", {})
+            cnt_str = f"{cnt.get('high', 0)} / {cnt.get('low', 0)}" if cnt else "—"
+            s_badge = '<span class="chip lab">lab</span>' if s == "lab" else '<span class="chip lec">lecture</span>'
+            rows_h.append(
+                f"<tr>"
+                f"<td><strong>{_esc(t)}</strong></td>"
+                f"<td>{s_badge}</td>"
+                f"<td><span class='chip'>{_esc(g)}</span></td>"
+                f"<td style='font-family:JetBrains Mono,monospace;'>{h_probs['high']:.4f}</td>"
+                f"{_prob_cell(tr_probs['high'], '#0D9488')}"
+                f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:{d_color};'>{sign}{delta:.4f}</td>"
+                f"<td style='font-family:JetBrains Mono,monospace; font-size:0.75rem; color:#64748B;'>{cnt_str}</td>"
+                f"</tr>"
+            )
+        _render_heatbar_table(
+            ["TimeOfDay", "SessionType", "GroupLoad", "Heuristic P(high)", "Trained P(high)", "Delta (Tr − He)", "Train Counts (H/L)"],
+            rows_h,
+        )
+
+    with t_fc:
+        rows_h = []
+        for fl, h_probs in heuristic_model.faculty_comfort_cpt.items():
+            tr_probs = trained_model.faculty_comfort_cpt[fl]
+            delta = tr_probs["high"] - h_probs["high"]
+            sign = "+" if delta >= 0 else ""
+            d_color = "#059669" if abs(delta) < 0.05 else ("#0284C7" if delta > 0 else "#D97706")
+            cnt = fc_counts.get(fl, {})
+            cnt_str = f"{cnt.get('high', 0)} / {cnt.get('low', 0)}" if cnt else "—"
+            rows_h.append(
+                f"<tr>"
+                f"<td><span class='chip'>{_esc(fl)}</span></td>"
+                f"<td style='font-family:JetBrains Mono,monospace;'>{h_probs['high']:.4f}</td>"
+                f"{_prob_cell(tr_probs['high'], '#4F46E5')}"
+                f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:{d_color};'>{sign}{delta:.4f}</td>"
+                f"<td style='font-family:JetBrains Mono,monospace; font-size:0.75rem; color:#64748B;'>{cnt_str}</td>"
+                f"</tr>"
+            )
+        _render_heatbar_table(
+            ["FacultyLoad", "Heuristic P(high)", "Trained P(high)", "Delta (Tr − He)", "Train Counts (H/L)"],
+            rows_h,
+        )
+
+    with t_sq:
+        rows_h = []
+        for (sc, fc), h_probs in heuristic_model.slot_quality_cpt.items():
+            tr_probs = trained_model.slot_quality_cpt[(sc, fc)]
+            delta = tr_probs["good"] - h_probs["good"]
+            sign = "+" if delta >= 0 else ""
+            d_color = "#059669" if abs(delta) < 0.05 else ("#0284C7" if delta > 0 else "#D97706")
+            cnt = sq_counts.get(f"{sc}|{fc}", {})
+            cnt_str = f"{cnt.get('good', 0)} / {cnt.get('poor', 0)}" if cnt else "—"
+            rows_h.append(
+                f"<tr>"
+                f"<td><span class='chip'>{_esc(sc)}</span></td>"
+                f"<td><span class='chip'>{_esc(fc)}</span></td>"
+                f"<td style='font-family:JetBrains Mono,monospace;'>{h_probs['good']:.4f}</td>"
+                f"{_prob_cell(tr_probs['good'], '#059669')}"
+                f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:{d_color};'>{sign}{delta:.4f}</td>"
+                f"<td style='font-family:JetBrains Mono,monospace; font-size:0.75rem; color:#64748B;'>{cnt_str}</td>"
+                f"</tr>"
+            )
+        _render_heatbar_table(
+            ["StudentComfort", "FacultyComfort", "Heuristic P(good)", "Trained P(good)", "Delta (Tr − He)", "Train Counts (G/P)"],
+            rows_h,
+        )
+
+
+def _render_bbn_network_and_cpts(
+    show_calculator: bool = False,
+    preferred_model_source: str = BBN_MODE_TRAINED,
+) -> None:
+    """Renders the SVG DAG, optional live What-If calculator (Original vs Trained), node table, and CPTs."""
+    trained_ok, trained_model, trained_err = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+    heuristic_model = get_heuristic_bbn()
+
+    if trained_ok and trained_model is not None:
+        tr_n = int(trained_model.metadata.get("training_records", 0))
+        ds_cls = str(trained_model.metadata.get("dataset_classification", "synthetic")).upper()
+        _html(
+            f'<div style="background:#F0FDFA; border:1px solid #99F6E4; border-left:4px solid #0D9488; '
+            f'border-radius:10px; padding:0.78rem 1rem; margin-bottom:1rem; font-size:0.84rem; color:#134E4A;">'
+            f'<strong>Data-Trained BBN Loaded ({_esc(trained_model.model_version)}):</strong> Learned all 25 CPT rows from '
+            f'<strong>{tr_n:,}</strong> valid <strong>{ds_cls}</strong> training records via '
+            f'{_esc(trained_model.metadata.get("training_algorithm", "Add-Alpha Smoothed MLE"))}. '
+            f'Original manually defined heuristic CPTs are preserved alongside for baseline comparison. '
+            f'CSP backtracking strictly enforces all hard constraints.</div>'
+        )
+    else:
+        _html(
+            f'<div style="background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #D97706; '
+            f'border-radius:10px; padding:0.78rem 1rem; margin-bottom:1rem; font-size:0.84rem; color:#78350F;">'
+            f'<strong>Trained BBN Artifact Not Loaded:</strong> {_esc(trained_err or "Missing trained_bbn.json")}. '
+            f'Displaying original heuristic domain assumptions (NOT labeled as trained). '
+            f'Run <code>python train_bbn.py</code> to generate the trained model artifact.</div>'
+        )
 
     _render_bbn_svg_diagram()
 
     if show_calculator:
-        st.markdown("#### Interactive BBN Slot Score Calculator *(Live Inference)*")
+        st.markdown("#### Interactive BBN Slot Score Calculator *(Live Exact Marginalization)*")
         st.caption(
-            "Adjust the four evidence nodes below to watch the Bayesian Belief Network compute "
-            "P(SlotQuality = good | evidence) by summing over all 4 combinations of the hidden comfort nodes."
+            "Choose either the Data-Trained BBN or Original Heuristic BBN and adjust the four evidence nodes "
+            "to inspect P(SlotQuality = good | evidence), relevant CPT entries, and the 4-term marginalization sum."
         )
-        c1, c2, c3, c4 = st.columns(4)
+        model_opts = (
+            ["Data-Trained BBN", "Original Heuristic BBN"]
+            if trained_ok
+            else ["Original Heuristic BBN"]
+        )
+        default_idx = 0 if (preferred_model_source == BBN_MODE_TRAINED and trained_ok) else len(model_opts) - 1
+
+        c0, c1, c2, c3, c4 = st.columns([1.35, 1, 1, 1, 1])
+        chosen_label = c0.selectbox("BBN Model", model_opts, index=default_idx, key="calc_model_choice")
         tod = c1.selectbox("TimeOfDay", list(TIME_OF_DAY_STATES), index=0, key="calc_tod")
         stype = c2.selectbox("SessionType", list(SESSION_TYPE_STATES), index=0, key="calc_stype")
         gload = c3.selectbox("GroupLoad", list(LOAD_STATES), index=0, key="calc_gload")
         fload = c4.selectbox("FacultyLoad", list(LOAD_STATES), index=0, key="calc_fload")
 
-        dist = infer_slot_quality_distribution(tod, stype, gload, fload)
-        p_sc = STUDENT_COMFORT_CPT[(tod, stype, gload)]
-        p_fc = FACULTY_COMFORT_CPT[fload]
+        calc_model = trained_model if (chosen_label == "Data-Trained BBN" and trained_model is not None) else heuristic_model
+        dist = infer_slot_quality_distribution(tod, stype, gload, fload, model=calc_model)
+        p_sc = calc_model.student_comfort_cpt[(tod, stype, gload)]
+        p_fc = calc_model.faculty_comfort_cpt[fload]
         sb_bg, sb_ink, sb_label = _score_badge_style(dist["good"])
 
-        left_col, right_col = st.columns([1.05, 1.95])
+        left_col, right_col = st.columns([1.08, 1.92])
         with left_col:
             pct = dist["good"] * 100.0
+            src_tag = "DATA-TRAINED BBN" if calc_model.is_trained else "ORIGINAL HEURISTIC BBN"
             _html(
                 f'<div class="bbn-result-box">'
-                f'<div style="font-size:0.7rem; font-weight:700; letter-spacing:0.09em; text-transform:uppercase; color:#94A3B8;">P(SlotQuality = good | evidence)</div>'
+                f'<div style="font-size:0.68rem; font-weight:700; letter-spacing:0.09em; text-transform:uppercase; color:#A5B4FC; margin-bottom:0.2rem;">{src_tag}</div>'
+                f'<div style="font-size:0.7rem; font-weight:700; letter-spacing:0.07em; text-transform:uppercase; color:#94A3B8;">P(SlotQuality = good | evidence)</div>'
                 f'<div class="bbn-big-num" style="color:#5EEAD4;">{dist["good"]:.4f}</div>'
                 f'<div style="margin-bottom:0.75rem;"><span style="background:{sb_bg}; color:{sb_ink}; font-size:0.73rem; font-weight:700; padding:0.18rem 0.65rem; border-radius:999px;">{pct:.1f}% · {sb_label} Quality</span></div>'
                 f'<div style="height:8px; background:rgba(255,255,255,0.12); border-radius:999px; overflow:hidden; margin-bottom:0.8rem;">'
                 f'<div style="width:{pct:.1f}%; height:100%; background:linear-gradient(90deg, #6366F1, #14B8A6); border-radius:999px;"></div></div>'
                 f'<div style="display:flex; justify-content:space-between; font-size:0.76rem; color:#CBD5E1; border-top:1px solid rgba(255,255,255,0.1); padding-top:0.6rem;">'
                 f'<span>P(poor): <strong>{dist["poor"]:.4f}</strong></span>'
-                f'<span>SC high: <strong>{p_sc["high"]:.2f}</strong></span>'
-                f'<span>FC high: <strong>{p_fc["high"]:.2f}</strong></span>'
+                f'<span>SC high: <strong>{p_sc["high"]:.4f}</strong></span>'
+                f'<span>FC high: <strong>{p_fc["high"]:.4f}</strong></span>'
                 f'</div></div>'
             )
 
@@ -1733,28 +1910,33 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
             running_total = 0.0
             for sc in COMFORT_STATES:
                 for fc in COMFORT_STATES:
-                    p_sq = SLOT_QUALITY_CPT[(sc, fc)]["good"]
+                    p_sq = calc_model.slot_quality_cpt[(sc, fc)]["good"]
                     contrib = p_sq * p_sc[sc] * p_fc[fc]
                     running_total += contrib
                     term_rows.append(
                         f"<tr>"
                         f"<td><span class='chip'>{sc}</span></td>"
                         f"<td><span class='chip'>{fc}</span></td>"
-                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_sq:.2f}</td>"
-                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_sc[sc]:.2f}</td>"
-                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_fc[fc]:.2f}</td>"
+                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_sq:.4f}</td>"
+                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_sc[sc]:.4f}</td>"
+                        f"<td style='font-family:JetBrains Mono,monospace;'>{p_fc[fc]:.4f}</td>"
                         f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:#0F766E;'>{contrib:.4f}</td>"
                         f"</tr>"
                     )
             term_rows.append(
                 f"<tr style='background:#F0FDFA; font-weight:800;'>"
-                f"<td colspan='5' style='text-align:right; color:#134E4A;'>Sum over all hidden states = P(SlotQuality = good | evidence)</td>"
+                f"<td colspan='5' style='text-align:right; color:#134E4A;'>Sum over all 4 hidden states = P(SlotQuality = good | evidence)</td>"
                 f"<td style='font-family:JetBrains Mono,monospace; color:#0F766E;'>{running_total:.4f}</td>"
                 f"</tr>"
             )
             _render_heatbar_table(
                 ["StudentComfort", "FacultyComfort", "P(good|sc,fc)", "P(sc|t,s,g)", "P(fc|f)", "Term Product"],
                 term_rows,
+            )
+            st.caption(
+                "Marginalization: During scheduling, StudentComfort and FacultyComfort are unobserved hidden variables. "
+                "Because they are conditionally independent given the 4 evidence nodes, we multiply P(sc|t,s,g) × P(fc|f) × P(good|sc,fc) "
+                "and sum over all 4 combinations {(high,high), (high,low), (low,high), (low,low)}."
             )
 
     edges_text = " · ".join(f"{src} → {dst}" for src, dst in BBN_EDGES)
@@ -1763,6 +1945,23 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
     st.dataframe(build_bbn_structure_dataframe(), hide_index=True, **_full_width_kwargs())
 
     st.markdown("#### Conditional Probability Tables (CPTs)")
+    display_model = (
+        trained_model
+        if (preferred_model_source == BBN_MODE_TRAINED and trained_ok and trained_model is not None)
+        else heuristic_model
+    )
+    if trained_ok and trained_model is not None:
+        cpt_view = st.radio(
+            "CPT Display Mode:",
+            options=["Original vs. Trained Comparison", "Data-Trained CPTs", "Original Heuristic CPTs"],
+            horizontal=True,
+            key=f"cpt_view_{'calc' if show_calculator else 'res'}",
+        )
+        if cpt_view == "Original vs. Trained Comparison":
+            _render_cpt_comparison_tables(trained_model, heuristic_model)
+            return
+        display_model = trained_model if cpt_view == "Data-Trained CPTs" else heuristic_model
+
     tab_sc, tab_fc, tab_sq = st.tabs(
         [
             "StudentComfort (18 rows)",
@@ -1770,11 +1969,11 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
             "SlotQuality (4 rows)",
         ]
     )
-    cpts = build_bbn_cpt_dataframes()
+    cpts = build_bbn_cpt_dataframes(model=display_model)
 
     with tab_sc:
         sc_rows_html = []
-        for (t, s, g), probs in STUDENT_COMFORT_CPT.items():
+        for (t, s, g), probs in display_model.student_comfort_cpt.items():
             s_badge = '<span class="chip lab">lab</span>' if s == "lab" else '<span class="chip lec">lecture</span>'
             sc_rows_html.append(
                 f"<tr>"
@@ -1794,7 +1993,7 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
 
     with tab_fc:
         fc_rows_html = []
-        for fl, probs in FACULTY_COMFORT_CPT.items():
+        for fl, probs in display_model.faculty_comfort_cpt.items():
             fc_rows_html.append(
                 f"<tr>"
                 f"<td><span class='chip'>{_esc(fl)}</span></td>"
@@ -1811,7 +2010,7 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
 
     with tab_sq:
         sq_rows_html = []
-        for (sc, fc), probs in SLOT_QUALITY_CPT.items():
+        for (sc, fc), probs in display_model.slot_quality_cpt.items():
             sq_rows_html.append(
                 f"<tr>"
                 f"<td><span class='chip'>{_esc(sc)}</span></td>"
@@ -1828,6 +2027,349 @@ def _render_bbn_network_and_cpts(show_calculator: bool = False) -> None:
             st.dataframe(cpts["SlotQuality"], hide_index=True, **_full_width_kwargs())
 
 
+def _render_bbn_training_and_evaluation(manager: TimetableSessionStateManager) -> None:
+    """Dedicated dashboard for Dataset Overview, BBN Training Info, CPT Comparison, and Held-Out Evaluation."""
+    _html(
+        '<div class="section-heading">'
+        '<h2>BBN Model Training & Evaluation</h2>'
+        '<span>Dataset provenance, ≥10,000-record CPT parameter learning, calibration, and held-out test metrics</span>'
+        '</div>'
+    )
+
+    ds_meta = _load_json_artifact_safe(DEFAULT_DATASET_META_PATH)
+    tr_meta = _load_json_artifact_safe(DEFAULT_TRAINING_METADATA_PATH)
+    ev_meta = _load_json_artifact_safe(DEFAULT_EVALUATION_METRICS_PATH)
+    trained_ok, trained_model, trained_err = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+    heuristic_model = get_heuristic_bbn()
+
+    if not trained_ok or trained_model is None:
+        st.error(
+            f"**Trained BBN Artifact Unavailable:** {trained_err}\n\n"
+            "Run `python scripts/generate_training_data.py` followed by `python train_bbn.py` to train "
+            "and save the model artifact. Heuristic probabilities are NOT displayed as trained results."
+        )
+
+    tab_ds, tab_tr, tab_ev = st.tabs(
+        [
+            "Dataset Overview",
+            "Model Training & CPTs",
+            "Held-Out Evaluation Dashboard",
+        ]
+    )
+
+    # --- TAB 1: DATASET OVERVIEW ---
+    with tab_ds:
+        if ds_meta is None:
+            st.warning("Dataset metadata (`data/dataset_metadata.json`) not found. Run `python scripts/generate_training_data.py`.")
+        else:
+            is_syn = str(ds_meta.get("dataset_classification", "")).lower() == "synthetic"
+            if is_syn:
+                _html(
+                    '<div style="background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #D97706; '
+                    'border-radius:12px; padding:0.85rem 1.05rem; margin-bottom:1rem; font-size:0.84rem; color:#78350F;">'
+                    '<strong>Synthetic Dataset Provenance Notice:</strong> This dataset is <strong>SYNTHETIC</strong> '
+                    '(reproducibly simulated scheduling preference observations, NOT real-world college survey data). '
+                    'Public timetabling benchmarks (ITC 2019, ITC 2007, XHSTT, UniTime/Purdue) lack observed '
+                    '<code>StudentComfort</code>, <code>FacultyComfort</code>, and <code>SlotQuality</code> labels. '
+                    'Synthetic training demonstrates BBN parameter learning mechanics and requires professor approval for academic credit.</div>'
+                )
+            else:
+                _html(
+                    '<div class="health-banner ok"><div class="health-dot">✓</div>'
+                    '<div><div style="font-weight:700;">Real-World Dataset Loaded</div>'
+                    f'<div style="font-size:0.82rem;">{_esc(ds_meta.get("dataset_name", ""))}</div></div></div>'
+                )
+
+            rc = ds_meta.get("record_counts") or {}
+            _html(
+                f'<div class="kpi-grid-4">'
+                f'<div class="kpi-card highlight-indigo"><div class="kpi-label">Total Valid Records</div>'
+                f'<div class="kpi-value mono">{int(rc.get("total", 0)):,}</div>'
+                f'<div class="kpi-sub">{_esc(ds_meta.get("dataset_classification", "unknown")).capitalize()} dataset</div></div>'
+                f'<div class="kpi-card highlight-teal"><div class="kpi-label">Training Partition</div>'
+                f'<div class="kpi-value mono" style="color:#0F766E;">{int(rc.get("training", 0)):,}</div>'
+                f'<div class="kpi-sub">≥10,000 minimum enforced</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">Validation Partition</div>'
+                f'<div class="kpi-value mono">{int(rc.get("validation", 0)):,}</div>'
+                f'<div class="kpi-sub">Threshold & model selection</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">Testing Partition</div>'
+                f'<div class="kpi-value mono">{int(rc.get("testing", 0)):,}</div>'
+                f'<div class="kpi-sub">Strict held-out evaluation</div></div>'
+                f'</div>'
+            )
+
+            cov = ds_meta.get("evidence_cell_coverage_in_training") or {}
+            meta_rows = [
+                ("Dataset Name", str(ds_meta.get("dataset_name", "—"))),
+                ("Classification", str(ds_meta.get("dataset_classification", "—")).upper()),
+                ("Generator / Source", f"{ds_meta.get('generator_script', '—')} ({ds_meta.get('generator_mode', '—')})"),
+                ("License", str(ds_meta.get("license", "—"))),
+                ("Split Method", str(ds_meta.get("split_method", "—"))),
+                ("Random Seed", str(ds_meta.get("random_seed", "—"))),
+                ("Training Evidence Coverage", f"{cov.get('covered', 0)} / {cov.get('total_possible', 54)} combinations"),
+                ("Training CSV SHA-256", str((ds_meta.get("checksums_sha256") or {}).get("training", "—"))[:32] + "…"),
+            ]
+            meta_html = "".join(
+                f"<tr><td style='font-weight:700; width:240px;'>{_esc(k)}</td>"
+                f"<td style='font-family:JetBrains Mono,monospace; font-size:0.79rem;'>{_esc(v)}</td></tr>"
+                for k, v in meta_rows
+            )
+            _render_heatbar_table(["Metadata Field", "Value"], [meta_html])
+
+            # Attribute definitions
+            st.markdown("#### Dataset Attributes & Category Conventions")
+            convs = ds_meta.get("category_conventions") or {}
+            attr_df = pd.DataFrame(
+                [{"Attribute": k, "Valid Categories / Convention": v} for k, v in convs.items()]
+            )
+            st.dataframe(attr_df, hide_index=True, **_full_width_kwargs())
+
+            # Training variable distributions
+            train_dist = (ds_meta.get("distributions") or {}).get("training") or {}
+            if train_dist:
+                st.markdown("#### Training Partition Class Distributions (10,000 Records)")
+                dcol1, dcol2 = st.columns(2)
+                dist_items = list(train_dist.items())
+                for idx_d, (col_name, state_map) in enumerate(dist_items):
+                    tot = max(1, sum(state_map.values()))
+                    bars_h = []
+                    for st_label, cnt in state_map.items():
+                        pct = (cnt / tot) * 100.0
+                        bcol = "#0D9488" if st_label in ("good", "high", "morning", "light") else ("#4F46E5" if st_label in ("midday", "medium", "lecture") else "#D97706")
+                        bars_h.append(
+                            f'<div class="bar-row">'
+                            f'<div class="bar-meta"><span class="bar-name">{_esc(st_label)}</span>'
+                            f'<span class="bar-val">{cnt:,} ({pct:.1f}%)</span></div>'
+                            f'<div class="bar-track"><div class="bar-fill" style="width:{pct:.1f}%; background:{bcol};"></div></div>'
+                            f'</div>'
+                        )
+                    target_col = dcol1 if idx_d % 2 == 0 else dcol2
+                    with target_col:
+                        _html(f'<div class="ui-card"><div class="ui-card-title">{_esc(col_name)}</div>{"".join(bars_h)}</div>')
+
+            # Sample preview & downloads
+            if DEFAULT_TRAIN_CSV.exists():
+                st.markdown("#### Sample Training Data Preview (First 20 Records)")
+                preview_df = pd.read_csv(DEFAULT_TRAIN_CSV, nrows=20)
+                st.dataframe(preview_df, hide_index=True, **_full_width_kwargs())
+
+                st.markdown("#### Download Processed Dataset Partitions (MIT Synthetic License)")
+                dl1, dl2, dl3 = st.columns(3)
+                with dl1:
+                    st.download_button(
+                        "Download Training CSV (10,000 rows)",
+                        data=DEFAULT_TRAIN_CSV.read_bytes(),
+                        file_name="training_data.csv",
+                        mime="text/csv",
+                        **_full_width_kwargs(),
+                    )
+                with dl2:
+                    if DEFAULT_VAL_CSV.exists():
+                        st.download_button(
+                            "Download Validation CSV (2,500 rows)",
+                            data=DEFAULT_VAL_CSV.read_bytes(),
+                            file_name="validation_data.csv",
+                            mime="text/csv",
+                            **_full_width_kwargs(),
+                        )
+                with dl3:
+                    if DEFAULT_TEST_CSV.exists():
+                        st.download_button(
+                            "Download Testing CSV (2,500 rows)",
+                            data=DEFAULT_TEST_CSV.read_bytes(),
+                            file_name="testing_data.csv",
+                            mime="text/csv",
+                            **_full_width_kwargs(),
+                        )
+
+    # --- TAB 2: MODEL TRAINING INFO & CPT COMPARISON ---
+    with tab_tr:
+        if tr_meta is None or not trained_ok or trained_model is None:
+            st.warning("Training metadata (`models/training_metadata.json`) or trained model artifact is unavailable.")
+        else:
+            cpt_cnts = tr_meta.get("learned_cpt_rows") or {}
+            _html(
+                f'<div class="kpi-grid-4">'
+                f'<div class="kpi-card highlight-teal"><div class="kpi-label">Training Status</div>'
+                f'<div class="kpi-value" style="font-size:1.35rem; color:#0F766E;">{_esc(tr_meta.get("training_status", "TRAINED"))}</div>'
+                f'<div class="kpi-sub">Version {_esc(tr_meta.get("model_version", ""))}</div></div>'
+                f'<div class="kpi-card highlight-indigo"><div class="kpi-label">Training Records</div>'
+                f'<div class="kpi-value mono">{int(tr_meta.get("training_records", 0)):,}</div>'
+                f'<div class="kpi-sub">Min required: {int(tr_meta.get("minimum_training_records_enforced", 10000)):,}</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">Learned CPT Rows</div>'
+                f'<div class="kpi-value mono">{int(cpt_cnts.get("total", 25))}</div>'
+                f'<div class="kpi-sub">{cpt_cnts.get("StudentComfort", 18)} SC · {cpt_cnts.get("FacultyComfort", 3)} FC · {cpt_cnts.get("SlotQuality", 4)} SQ</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">Smoothing Alpha</div>'
+                f'<div class="kpi-value mono">{float(tr_meta.get("smoothing_alpha", 1.0)):.2f}</div>'
+                f'<div class="kpi-sub">Add-alpha Laplace estimator</div></div>'
+                f'</div>'
+            )
+
+            tr_rows = [
+                ("Training Algorithm", str(tr_meta.get("training_algorithm", "—"))),
+                ("Estimator Clarification", str(tr_meta.get("estimator_note", "—"))),
+                ("Trained Timestamp (UTC)", str(tr_meta.get("trained_at_utc", "—"))),
+                ("Dataset Classification", str(tr_meta.get("dataset_classification", "—")).upper()),
+                ("Dataset Origin", str(tr_meta.get("dataset_origin", "—"))),
+                ("Random Seed", str(tr_meta.get("random_seed", "—"))),
+                ("Evidence Cells Covered", f"{tr_meta.get('evidence_cells_covered_in_training', 0)} / 54"),
+            ]
+            tr_html = "".join(
+                f"<tr><td style='font-weight:700; width:240px;'>{_esc(k)}</td>"
+                f"<td style='font-size:0.81rem;'>{_esc(v)}</td></tr>"
+                for k, v in tr_rows
+            )
+            _render_heatbar_table(["Training Parameter", "Recorded Value"], [tr_html])
+
+            st.markdown("#### Original Heuristic vs. Data-Trained CPT Comparison")
+            _render_cpt_comparison_tables(trained_model, heuristic_model)
+
+    # --- TAB 3: HELD-OUT EVALUATION DASHBOARD ---
+    with tab_ev:
+        if ev_meta is None:
+            st.warning("Evaluation metrics (`models/evaluation_metrics.json`) not found. Run `python evaluate_bbn.py`.")
+        else:
+            if ev_meta.get("is_synthetic_evaluation"):
+                _html(
+                    f'<div style="background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #D97706; '
+                    f'border-radius:12px; padding:0.82rem 1.05rem; margin-bottom:1rem; font-size:0.84rem; color:#78350F;">'
+                    f'<strong>Evaluation Scope Notice:</strong> {_esc(ev_meta.get("evaluation_notice", ""))} '
+                    f'Only the 4 evidence inputs ({", ".join(ev_meta.get("inference_inputs_used", []))}) were supplied during test prediction.</div>'
+                )
+
+            models_m = ev_meta.get("models") or {}
+            tm = models_m.get("trained_bbn") or {}
+            hm = models_m.get("heuristic_bbn") or {}
+            bm = models_m.get("majority_baseline") or {}
+
+            _html(
+                f'<div class="kpi-grid-4">'
+                f'<div class="kpi-card highlight-indigo"><div class="kpi-label">Test Accuracy</div>'
+                f'<div class="kpi-value mono">{float(tm.get("accuracy", 0.0)):.4f}</div>'
+                f'<div class="kpi-sub">Threshold = {float(tm.get("threshold", 0.5)):.2f} · n={int(tm.get("n_samples", 0)):,}</div></div>'
+                f'<div class="kpi-card highlight-teal"><div class="kpi-label">F1-Score (good)</div>'
+                f'<div class="kpi-value mono" style="color:#0F766E;">{float(tm.get("f1_score", 0.0)):.4f}</div>'
+                f'<div class="kpi-sub">Prec {float(tm.get("precision", 0.0)):.4f} · Rec {float(tm.get("recall", 0.0)):.4f}</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">Brier Score / Log Loss</div>'
+                f'<div class="kpi-value mono" style="font-size:1.35rem;">{float(tm.get("brier_score", 0.0)):.4f}</div>'
+                f'<div class="kpi-sub">Log Loss: {float(tm.get("log_loss", 0.0)):.4f} (lower is better)</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">ROC-AUC / ECE</div>'
+                f'<div class="kpi-value mono" style="font-size:1.35rem;">{float(tm.get("roc_auc", 0.0) or 0.0):.4f}</div>'
+                f'<div class="kpi-sub">Calibration ECE: {float(tm.get("ece", 0.0)):.4f}</div></div>'
+                f'</div>'
+            )
+
+            # Model comparison table
+            st.markdown("#### Model Benchmark Comparison (Same Held-Out Test Set)")
+            comp_rows_h = []
+            for label, mdict in (
+                ("Majority-Class Baseline", bm),
+                ("Original Heuristic BBN", hm),
+                ("Data-Trained BBN (10k rows)", tm),
+            ):
+                auc_val = f"{float(mdict['roc_auc']):.4f}" if mdict.get("roc_auc") is not None else "N/A"
+                hl = " style='background:#F0FDFA; font-weight:700;'" if "Trained" in label else ""
+                comp_rows_h.append(
+                    f"<tr{hl}>"
+                    f"<td>{_esc(label)}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('accuracy', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('precision', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('recall', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('f1_score', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('brier_score', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('log_loss', 0)):.4f}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{auc_val}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{float(mdict.get('ece', 0)):.4f}</td>"
+                    f"</tr>"
+                )
+            _render_heatbar_table(
+                ["Model", "Accuracy", "Precision", "Recall", "F1-Score", "Brier ↓", "Log Loss ↓", "ROC-AUC ↑", "ECE ↓"],
+                comp_rows_h,
+            )
+
+            # Confusion matrix + Validation threshold note
+            cm_col, cal_col = st.columns([1.0, 1.55])
+            with cm_col:
+                cm = tm.get("confusion_matrix") or {}
+                st.markdown("#### Confusion Matrix (Trained BBN, τ = 0.50)")
+                _html(
+                    f'<div class="ui-card">'
+                    f'<table class="matrix-tbl">'
+                    f'<thead><tr><th class="left">Actual \\ Predicted</th><th>Pred: Good</th><th>Pred: Poor</th></tr></thead>'
+                    f'<tbody>'
+                    f'<tr><td class="left">Actual: Good</td>'
+                    f'<td style="background:#DCFCE7; color:#166534; font-family:JetBrains Mono,monospace; font-weight:800; font-size:1rem;">TP = {cm.get("tp", 0):,}</td>'
+                    f'<td style="background:#FEF3C7; color:#92400E; font-family:JetBrains Mono,monospace; font-weight:700;">FN = {cm.get("fn", 0):,}</td></tr>'
+                    f'<tr><td class="left">Actual: Poor</td>'
+                    f'<td style="background:#FFE4E6; color:#9F1239; font-family:JetBrains Mono,monospace; font-weight:700;">FP = {cm.get("fp", 0):,}</td>'
+                    f'<td style="background:#E0E7FF; color:#3730A3; font-family:JetBrains Mono,monospace; font-weight:800; font-size:1rem;">TN = {cm.get("tn", 0):,}</td></tr>'
+                    f'</tbody></table></div>'
+                )
+                vta = ev_meta.get("validation_threshold_analysis") or {}
+                if vta:
+                    t_val = vta.get("tuned_threshold_on_validation")
+                    tm_t = vta.get("test_metrics_at_validation_tuned_threshold") or {}
+                    st.caption(
+                        f"Validation-tuned F1 threshold (selected strictly on 2,500 validation rows, not test): "
+                        f"τ = {t_val:.2f} → Test F1 = {float(tm_t.get('f1_score', 0)):.4f}, "
+                        f"Test Accuracy = {float(tm_t.get('accuracy', 0)):.4f}."
+                    )
+
+            with cal_col:
+                st.markdown("#### Probability Calibration Bins (Predicted vs. Empirical Rate)")
+                cal_rows_h = []
+                for b in tm.get("calibration_bins") or []:
+                    if int(b.get("count", 0)) == 0:
+                        continue
+                    mp = float(b["mean_predicted_prob"])
+                    er = float(b["empirical_positive_rate"])
+                    gap = float(b["abs_gap"])
+                    cal_rows_h.append(
+                        f"<tr>"
+                        f"<td style='font-family:JetBrains Mono,monospace;'>{_esc(b['bin_label'])}</td>"
+                        f"<td style='font-family:JetBrains Mono,monospace;'>{int(b['count']):,}</td>"
+                        f"{_prob_cell(mp, '#4F46E5')}"
+                        f"{_prob_cell(er, '#0D9488')}"
+                        f"<td style='font-family:JetBrains Mono,monospace; font-weight:700;'>{gap:.4f}</td>"
+                        f"</tr>"
+                    )
+                _render_heatbar_table(
+                    ["Prob Bin", "Count", "Mean Predicted P(good)", "Empirical Good Rate", "|Gap|"],
+                    cal_rows_h,
+                )
+
+            # Saved scheduling benchmark summary
+            sched_comps = ev_meta.get("scheduling_comparisons") or {}
+            if sched_comps:
+                st.markdown("#### Saved 3-Mode Timetable Scheduling Benchmarks")
+                for sc_key, sc_data in sched_comps.items():
+                    st.caption(f"**{sc_data.get('dataset_label', sc_key)}** — {sc_data.get('reference_scoring_note', '')}")
+                    s_rows = []
+                    for m_key, m_label in (
+                        (BBN_MODE_CSP_ONLY, "CSP Only"),
+                        (BBN_MODE_HEURISTIC, "CSP + Heuristic BBN"),
+                        (BBN_MODE_TRAINED, "CSP + Trained BBN"),
+                    ):
+                        r = (sc_data.get("modes") or {}).get(m_key) or {}
+                        s_rows.append(
+                            f"<tr>"
+                            f"<td><strong>{m_label}</strong></td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('hard_constraint_violations', '—')}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('scheduled_sessions', 0)}/{r.get('required_sessions', 0)}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('morning_sessions', 0)}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('afternoon_sessions', 0)}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('max_group_daily_periods', 0)} / {r.get('max_faculty_daily_periods', 0)}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:#0F766E;'>{float(r.get('shared_trained_ref_avg_score', 0)):.4f}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{float(r.get('shared_heuristic_ref_avg_score', 0)):.4f}</td>"
+                            f"<td style='font-family:JetBrains Mono,monospace;'>{r.get('nodes_explored', 0)} / {r.get('backtracks', 0)}</td>"
+                            f"</tr>"
+                        )
+                    _render_heatbar_table(
+                        ["Mode", "Conflicts", "Sessions", "Morning", "Afternoon (P4+)", "Max Daily (Grp/Fac)", "Trained Ref Avg", "Heuristic Ref Avg", "Nodes / BT"],
+                        s_rows,
+                    )
+
+
 # ============================================================================
 # Page Section Renderers
 # ============================================================================
@@ -1838,6 +2380,7 @@ SECTIONS = [
     "Subjects and Faculty",
     "Rooms and Laboratories",
     "Bayesian Network (BBN)",
+    "BBN Model Training & Evaluation",
     "Generate Timetable",
     "Results and Downloads",
 ]
@@ -1848,6 +2391,7 @@ SECTION_LABELS = {
     "Subjects and Faculty": "▤  Subjects & Faculty",
     "Rooms and Laboratories": "⬡  Rooms & Labs",
     "Bayesian Network (BBN)": "◉  Bayesian Network (BBN)",
+    "BBN Model Training & Evaluation": "◎  BBN Training & Evaluation",
     "Generate Timetable": "⚡  Generate Timetable",
     "Results and Downloads": "↓  Results & Exports",
 }
@@ -1893,6 +2437,21 @@ def _render_sidebar(manager: TimetableSessionStateManager) -> str:
                 "from the Bayesian Belief Network (`bbn.py`)."
             ),
         )
+        if manager.use_bbn:
+            st.selectbox(
+                "BBN Model Source",
+                options=[BBN_MODE_TRAINED, BBN_MODE_HEURISTIC],
+                format_func=lambda m: (
+                    "Data-Trained BBN (10k rows)" if m == BBN_MODE_TRAINED else "Original Heuristic BBN"
+                ),
+                key="bbn_source",
+                help="Choose between data-trained CPTs loaded from models/trained_bbn.json or original manual heuristic CPTs.",
+            )
+            if manager.bbn_mode == BBN_MODE_TRAINED:
+                ok_tr, _, warn_tr = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+                if not ok_tr:
+                    st.warning(f"Trained BBN unavailable: {warn_tr}")
+
         st.number_input(
             "Max Search Nodes Limit",
             min_value=10,
@@ -1908,6 +2467,12 @@ def _render_sidebar(manager: TimetableSessionStateManager) -> str:
             manager.load_sample_dataset()
             st.success("Reloaded sample dataset.")
             st.rerun()
+
+        if DEFAULT_DEMANDING_DATA_PATH.exists():
+            if st.button("Load Extended Benchmark (35s)", **_full_width_kwargs()):
+                manager.load_custom_dataset(load_data_from_json(DEFAULT_DEMANDING_DATA_PATH))
+                st.success("Loaded 35-session CSE Sem 5 benchmark.")
+                st.rerun()
 
         uploaded_file = st.file_uploader("Upload Custom JSON", type=["json"])
         if uploaded_file is not None:
@@ -1941,11 +2506,12 @@ def _render_header(manager: TimetableSessionStateManager) -> None:
         if report.is_valid
         else f'<span class="hero-pill valid-err">● {len(report.issues)} Input Issue(s)</span>'
     )
-    bbn_pill = (
-        '<span class="hero-pill bbn-on">★ BBN Ranking: ON</span>'
-        if manager.use_bbn
-        else '<span class="hero-pill">○ BBN Ranking: OFF</span>'
-    )
+    if manager.bbn_mode == BBN_MODE_TRAINED:
+        bbn_pill = '<span class="hero-pill bbn-on">★ BBN: Data-Trained (10k)</span>'
+    elif manager.bbn_mode == BBN_MODE_HEURISTIC:
+        bbn_pill = '<span class="hero-pill bbn-on">★ BBN: Heuristic Baseline</span>'
+    else:
+        bbn_pill = '<span class="hero-pill">○ BBN Ranking: OFF</span>'
     fc_pill = (
         '<span class="hero-pill">⚡ Forward Checking</span>'
         if manager.store.get("enable_forward_checking", True)
@@ -2036,7 +2602,7 @@ def _render_dashboard(manager: TimetableSessionStateManager) -> None:
         for issue in report.issues:
             st.warning(f"**[{issue.code}]** ({issue.category}): {issue.message}")
 
-    qa1, qa2, _ = st.columns([1.25, 1.35, 1.4])
+    qa1, qa2, qa3 = st.columns([1.15, 1.35, 1.25])
     with qa1:
         st.button(
             "Open Generate Timetable →",
@@ -2047,7 +2613,14 @@ def _render_dashboard(manager: TimetableSessionStateManager) -> None:
         )
     with qa2:
         st.button(
-            "Explore BBN & Live Calculator →",
+            "BBN Training & Evaluation →",
+            on_click=_navigate_to,
+            args=("BBN Model Training & Evaluation",),
+            **_full_width_kwargs(),
+        )
+    with qa3:
+        st.button(
+            "Explore BBN & Calculator →",
             on_click=_navigate_to,
             args=("Bayesian Network (BBN)",),
             **_full_width_kwargs(),
@@ -2507,13 +3080,19 @@ def _render_bbn_page(manager: TimetableSessionStateManager) -> None:
     status_color = "#0F766E" if manager.use_bbn else "#475569"
     status_bg = "#F0FDFA" if manager.use_bbn else "#F1F5F9"
     status_border = "#99F6E4" if manager.use_bbn else "#CBD5E1"
-    status_text = "ENABLED — valid slots are ranked highest P(SlotQuality = good | evidence) first" if manager.use_bbn else "DISABLED — solver uses standard CSP heuristic ordering"
+    if manager.bbn_mode == BBN_MODE_TRAINED:
+        status_text = "ENABLED (Data-Trained BBN) — valid slots ranked highest trained P(SlotQuality = good | evidence) first"
+    elif manager.bbn_mode == BBN_MODE_HEURISTIC:
+        status_text = "ENABLED (Original Heuristic BBN) — valid slots ranked using preserved heuristic CPTs"
+    else:
+        status_text = "DISABLED (CSP Only) — solver uses standard CSP heuristic ordering"
     _html(
         f'<div style="background:{status_bg}; border:1px solid {status_border}; border-radius:12px; '
         f'padding:0.7rem 1rem; margin-bottom:1rem; font-size:0.84rem; color:{status_color}; font-weight:600;">'
-        f'Sidebar setting · Use BBN slot ranking: {status_text}</div>'
+        f'Sidebar setting · Active Mode: {status_text}</div>'
     )
-    _render_bbn_network_and_cpts(show_calculator=True)
+    preferred = BBN_MODE_HEURISTIC if manager.bbn_mode == BBN_MODE_HEURISTIC else BBN_MODE_TRAINED
+    _render_bbn_network_and_cpts(show_calculator=True, preferred_model_source=preferred)
 
 
 def _render_outcome_banners_and_grids(
@@ -2561,14 +3140,32 @@ def _render_outcome_banners_and_grids(
         f'<div style="font-size:0.81rem; opacity:0.9;">{_esc(audit_summary)}</div></div></div>'
     )
 
+    if outcome.bbn_warning:
+        st.warning(outcome.bbn_warning)
+
     bbn_details: Dict[str, Dict[str, Any]] = {}
     avg_bbn_score = 0.0
     if res is not None:
         stats = res.statistics
-        bbn_details, avg_bbn_score = evaluate_timetable_sessions(res.timetable, slots)
+        eval_model: Optional[BBNModel] = None
+        if outcome.bbn_model_source == BBN_MODE_HEURISTIC:
+            eval_model = get_heuristic_bbn()
+        else:
+            ok_tr, tr_m, _ = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+            eval_model = tr_m if (ok_tr and tr_m is not None) else get_heuristic_bbn()
+
+        bbn_details, avg_bbn_score = evaluate_timetable_sessions(res.timetable, slots, model=eval_model)
         session_scores = [d["bbn_score"] for d in bbn_details.values()] if bbn_details else [0.0]
-        mode_label = "BBN Ranked" if outcome.use_bbn else "CSP Baseline"
-        mode_sub = "Slot scorer active during search" if outcome.use_bbn else "Standard LCV ordering (BBN off)"
+
+        if outcome.bbn_model_source == BBN_MODE_TRAINED:
+            mode_label = "Trained BBN"
+            mode_sub = "Data-trained CPTs active (10k rows)"
+        elif outcome.bbn_model_source == BBN_MODE_HEURISTIC:
+            mode_label = "Heuristic BBN"
+            mode_sub = "Original manual CPTs active"
+        else:
+            mode_label = "CSP Only"
+            mode_sub = f"BBN off · scored via {'Trained' if (eval_model and eval_model.is_trained) else 'Heuristic'} ref"
         conflicts = len(audit.issues) if audit else 0
 
         _html(
@@ -2680,7 +3277,9 @@ def _render_outcome_banners_and_grids(
             '</div>'
         )
 
-        master_df = build_master_schedule_dataframe(res.timetable, slots, include_bbn_scores=True)
+        master_df = build_master_schedule_dataframe(
+            res.timetable, slots, include_bbn_scores=True, bbn_model=eval_model
+        )
 
         # Sleek visual BBN score bar card
         score_bars: List[str] = []
@@ -2717,26 +3316,29 @@ def _render_outcome_banners_and_grids(
             )
 
         with st.expander("View BBN Network Structure & Conditional Probability Tables (CPTs)", expanded=outcome.use_bbn):
-            _render_bbn_network_and_cpts(show_calculator=False)
+            pref_src = BBN_MODE_HEURISTIC if outcome.bbn_model_source == BBN_MODE_HEURISTIC else BBN_MODE_TRAINED
+            _render_bbn_network_and_cpts(show_calculator=False, preferred_model_source=pref_src)
 
 
 def _render_generate_timetable(manager: TimetableSessionStateManager) -> None:
     _html(
         '<div class="section-heading">'
         '<h2>Generate & Compare Timetable</h2>'
-        '<span>Run validation gate, CSP backtracking search, optional BBN slot ranking, and final audit</span>'
+        '<span>Run validation gate, CSP backtracking search, optional BBN slot ranking (Heuristic or Trained), and final audit</span>'
         '</div>'
     )
 
-    mode_badge = (
-        '<span style="background:#CCFBF1; color:#0F766E; font-weight:700; padding:0.18rem 0.6rem; border-radius:999px; font-size:0.78rem;">BBN Slot Ranking: ENABLED</span>'
-        if manager.use_bbn
-        else '<span style="background:#EEF2FF; color:#3730A3; font-weight:700; padding:0.18rem 0.6rem; border-radius:999px; font-size:0.78rem;">Standard CSP Ordering (BBN Off)</span>'
-    )
+    if manager.bbn_mode == BBN_MODE_TRAINED:
+        mode_badge = '<span style="background:#CCFBF1; color:#0F766E; font-weight:700; padding:0.18rem 0.6rem; border-radius:999px; font-size:0.78rem;">CSP + Data-Trained BBN</span>'
+    elif manager.bbn_mode == BBN_MODE_HEURISTIC:
+        mode_badge = '<span style="background:#FEF3C7; color:#92400E; font-weight:700; padding:0.18rem 0.6rem; border-radius:999px; font-size:0.78rem;">CSP + Original Heuristic BBN</span>'
+    else:
+        mode_badge = '<span style="background:#EEF2FF; color:#3730A3; font-weight:700; padding:0.18rem 0.6rem; border-radius:999px; font-size:0.78rem;">CSP Only (BBN Off)</span>'
+
     _html(
         f'<div class="ui-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:0.9rem 1.2rem;">'
         f'<div><div style="font-weight:700; font-size:0.92rem; color:#0F172A;">Active Solver Configuration</div>'
-        f'<div style="font-size:0.8rem; color:#64748B;">Toggle <strong>Use BBN slot ranking</strong> anytime in the left sidebar under <em>Solver Settings</em>.</div></div>'
+        f'<div style="font-size:0.8rem; color:#64748B;">Toggle <strong>Use BBN slot ranking</strong> and choose <em>Data-Trained</em> or <em>Original Heuristic</em> in the left sidebar.</div></div>'
         f'<div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">'
         f'{mode_badge}'
         f'<span class="chip mono">Max Nodes: {int(manager.store.get("max_nodes", 50_000)):,}</span>'
@@ -2749,60 +3351,94 @@ def _render_generate_timetable(manager: TimetableSessionStateManager) -> None:
         else "Generate Timetable"
     )
 
-    btn_col1, btn_col2 = st.columns([2, 1.35])
+    btn_col1, btn_col2 = st.columns([2, 1.45])
     with btn_col1:
         if st.button(button_label, type="primary", **_full_width_kwargs()):
             with st.spinner("Validating inputs and running constraint-satisfaction backtracking solver..."):
                 manager.generate_or_regenerate_timetable()
             st.rerun()
     with btn_col2:
-        if st.button("Compare CSP vs. BBN Side-by-Side", **_full_width_kwargs()):
-            with st.spinner("Benchmarking CSP baseline against BBN-ranked backtracking..."):
+        if st.button("Compare All 3 Modes Side-by-Side", **_full_width_kwargs()):
+            with st.spinner("Benchmarking CSP Only vs. Heuristic BBN vs. Data-Trained BBN..."):
                 max_n = int(manager.store.get("max_nodes", 50_000))
                 fc = bool(manager.store.get("enable_forward_checking", True))
-                o_base = run_scheduling_pipeline(manager.raw_data, max_nodes=max_n, enable_forward_checking=fc, use_bbn=False)
-                o_bbn = run_scheduling_pipeline(manager.raw_data, max_nodes=max_n, enable_forward_checking=fc, use_bbn=True)
-                if o_base.is_valid_and_successful and o_bbn.is_valid_and_successful and o_base.schedule_result and o_bbn.schedule_result:
-                    _, avg_base = evaluate_timetable_sessions(o_base.schedule_result.timetable, (o_base.prepared_data or {}).get("slots"))
-                    _, avg_bbn = evaluate_timetable_sessions(o_bbn.schedule_result.timetable, (o_bbn.prepared_data or {}).get("slots"))
-                    manager.store["comparison_snapshot"] = {
-                        "ok": True,
-                        "avg_base": avg_base,
-                        "avg_bbn": avg_bbn,
-                        "delta": avg_bbn - avg_base,
-                        "time_base": o_base.schedule_result.statistics.execution_time_ms,
-                        "time_bbn": o_bbn.schedule_result.statistics.execution_time_ms,
-                        "nodes_base": o_base.schedule_result.statistics.nodes_explored,
-                        "nodes_bbn": o_bbn.schedule_result.statistics.nodes_explored,
-                    }
-                else:
+                ok_tr, tr_m, err_tr = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
+                if not ok_tr or tr_m is None:
                     manager.store["comparison_snapshot"] = {
                         "ok": False,
-                        "msg": o_bbn.user_message if not o_bbn.is_valid_and_successful else o_base.user_message,
+                        "msg": f"Trained BBN artifact unavailable: {err_tr}",
                     }
+                else:
+                    comp = compare_scheduling_modes(
+                        raw_data=manager.raw_data,
+                        dataset_label="Active Dataset",
+                        trained_model=tr_m,
+                        max_nodes=max_n,
+                        enable_forward_checking=fc,
+                    )
+                    modes = comp["modes"]
+                    if all(modes[m]["is_valid_and_successful"] for m in (BBN_MODE_CSP_ONLY, BBN_MODE_HEURISTIC, BBN_MODE_TRAINED)):
+                        manager.store["comparison_snapshot"] = {
+                            "ok": True,
+                            "modes": modes,
+                            "note": comp["reference_scoring_note"],
+                            "avg_base": modes[BBN_MODE_CSP_ONLY]["shared_trained_ref_avg_score"],
+                            "avg_bbn": modes[BBN_MODE_TRAINED]["shared_trained_ref_avg_score"],
+                        }
+                    else:
+                        failed_m = next(m for m in modes if not modes[m]["is_valid_and_successful"])
+                        manager.store["comparison_snapshot"] = {
+                            "ok": False,
+                            "msg": f"Mode '{failed_m}' failed with status {modes[failed_m]['status_code']}.",
+                        }
 
     snap = manager.store.get("comparison_snapshot")
     if snap:
-        if snap.get("ok"):
-            delta = float(snap["delta"])
-            sign = "+" if delta >= 0 else ""
-            pct_gain = (delta / snap["avg_base"] * 100.0) if snap["avg_base"] > 0 else 0.0
+        if snap.get("ok") and "modes" in snap:
+            modes = snap["modes"]
+            m_csp = modes[BBN_MODE_CSP_ONLY]
+            m_heu = modes[BBN_MODE_HEURISTIC]
+            m_trn = modes[BBN_MODE_TRAINED]
             _html(
                 f'<div class="cmp-grid">'
                 f'<div class="cmp-card">'
-                f'<div class="kpi-label">CSP Baseline (BBN Off)</div>'
-                f'<div class="kpi-value mono" style="margin:0.25rem 0;">{snap["avg_base"]:.4f}</div>'
-                f'<div class="kpi-sub">0 conflicts · {snap["nodes_base"]} nodes · {snap["time_base"]:.1f} ms</div></div>'
-                f'<div class="cmp-card winner">'
-                f'<div class="kpi-label" style="color:#0F766E;">CSP + BBN Slot Ranking</div>'
-                f'<div class="kpi-value mono" style="color:#0F766E; margin:0.25rem 0;">{snap["avg_bbn"]:.4f}</div>'
-                f'<div class="kpi-sub">0 conflicts · {snap["nodes_bbn"]} nodes · {snap["time_bbn"]:.1f} ms</div></div>'
+                f'<div class="kpi-label">1. CSP Only (BBN Off)</div>'
+                f'<div class="kpi-value mono" style="margin:0.25rem 0;">{m_csp["shared_trained_ref_avg_score"]:.4f}</div>'
+                f'<div class="kpi-sub">0 conflicts · {m_csp["afternoon_sessions"]} aft P4+ · {m_csp["morning_sessions"]} morn · {m_csp["execution_time_ms"]:.1f} ms</div></div>'
                 f'<div class="cmp-card">'
-                f'<div class="kpi-label">Quality Improvement</div>'
-                f'<div class="kpi-value mono" style="color:{"#059669" if delta >= 0 else "#E11D48"}; margin:0.25rem 0;">{sign}{delta:.4f}</div>'
-                f'<div class="kpi-sub">{sign}{pct_gain:.1f}% relative mean score change</div></div>'
+                f'<div class="kpi-label" style="color:#B45309;">2. CSP + Heuristic BBN</div>'
+                f'<div class="kpi-value mono" style="color:#B45309; margin:0.25rem 0;">{m_heu["shared_trained_ref_avg_score"]:.4f}</div>'
+                f'<div class="kpi-sub">0 conflicts · {m_heu["afternoon_sessions"]} aft P4+ · {m_heu["morning_sessions"]} morn · {m_heu["execution_time_ms"]:.1f} ms</div></div>'
+                f'<div class="cmp-card winner">'
+                f'<div class="kpi-label" style="color:#0F766E;">3. CSP + Data-Trained BBN</div>'
+                f'<div class="kpi-value mono" style="color:#0F766E; margin:0.25rem 0;">{m_trn["shared_trained_ref_avg_score"]:.4f}</div>'
+                f'<div class="kpi-sub">0 conflicts · {m_trn["afternoon_sessions"]} aft P4+ · {m_trn["morning_sessions"]} morn · {m_trn["execution_time_ms"]:.1f} ms</div></div>'
                 f'</div>'
             )
+            detail_rows = []
+            for m_key, m_title in (
+                (BBN_MODE_CSP_ONLY, "CSP Only"),
+                (BBN_MODE_HEURISTIC, "CSP + Heuristic BBN"),
+                (BBN_MODE_TRAINED, "CSP + Trained BBN"),
+            ):
+                r = modes[m_key]
+                detail_rows.append(
+                    f"<tr>"
+                    f"<td><strong>{m_title}</strong></td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['hard_constraint_violations']}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['scheduled_sessions']}/{r['required_sessions']}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['morning_sessions']} / {r['midday_sessions']} / {r['afternoon_sessions']}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['max_group_daily_periods']} / {r['max_faculty_daily_periods']}</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace; font-weight:700; color:#0F766E;'>{r['shared_trained_ref_avg_score']:.4f} (min {r['shared_trained_ref_min_score']:.4f})</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['shared_heuristic_ref_avg_score']:.4f} (min {r['shared_heuristic_ref_min_score']:.4f})</td>"
+                    f"<td style='font-family:JetBrains Mono,monospace;'>{r['nodes_explored']} / {r['backtracks']}</td>"
+                    f"</tr>"
+                )
+            _render_heatbar_table(
+                ["Scheduling Mode", "Conflicts", "Sessions", "Morn / Mid / Aft", "Max Daily (Grp/Fac)", "Trained Ref Score", "Heuristic Ref Score", "Nodes / BT"],
+                detail_rows,
+            )
+            st.caption(snap.get("note", ""))
         else:
             st.warning(f"Comparison unavailable for current configuration: {snap.get('msg')}")
 
@@ -2860,6 +3496,8 @@ def main() -> None:
         _render_rooms_and_laboratories(manager)
     elif selected_section == "Bayesian Network (BBN)":
         _render_bbn_page(manager)
+    elif selected_section == "BBN Model Training & Evaluation":
+        _render_bbn_training_and_evaluation(manager)
     elif selected_section == "Generate Timetable":
         _render_generate_timetable(manager)
     elif selected_section == "Results and Downloads":

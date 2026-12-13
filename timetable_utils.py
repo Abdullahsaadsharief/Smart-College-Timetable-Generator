@@ -31,7 +31,20 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
-from bbn import evaluate_timetable_sessions, score_slot
+from bbn import (
+    BBN_MODE_CSP_ONLY,
+    BBN_MODE_HEURISTIC,
+    BBN_MODE_TRAINED,
+    DEFAULT_TRAINED_MODEL_PATH,
+    BBNModel,
+    TrainedBBNLoadError,
+    evaluate_timetable_sessions,
+    get_heuristic_bbn,
+    get_trained_bbn_status,
+    load_trained_bbn,
+    make_slot_scorer,
+    score_slot,
+)
 from constraints import (
     ValidationReport,
     is_valid_assignment,
@@ -110,21 +123,36 @@ class PipelineExecutionOutcome:
     prepared_data: Optional[Dict[str, Any]] = None
     config_signature: str = ""
     use_bbn: bool = False
+    bbn_mode: str = BBN_MODE_CSP_ONLY
+    bbn_model_source: str = BBN_MODE_CSP_ONLY
+    bbn_warning: Optional[str] = None
 
 
 # ============================================================================
 # Configuration Fingerprinting & Dashboard Summary Metrics
 # ============================================================================
 
-def compute_config_signature(raw_data: Dict[str, Any], use_bbn: bool = False) -> str:
+def compute_config_signature(
+    raw_data: Dict[str, Any],
+    use_bbn: bool = False,
+    bbn_mode: Optional[str] = None,
+) -> str:
     """
     Computes a deterministic SHA-256 hash of the current configuration dictionary
-    (and BBN ranking toggle state) so `app.py` can detect when user edits or
-    changing the BBN checkbox make the last generated timetable outdated.
+    and BBN scheduling mode so `app.py` can detect when user edits or changing
+    the BBN toggle/mode make the last generated timetable outdated.
     """
     if not isinstance(raw_data, dict):
         return ""
-    payload: Any = {"raw_data": raw_data, "use_bbn": True} if use_bbn else raw_data
+    if bbn_mode is not None:
+        effective_mode = str(bbn_mode).strip().lower()
+    else:
+        effective_mode = BBN_MODE_TRAINED if use_bbn else BBN_MODE_CSP_ONLY
+
+    if effective_mode == BBN_MODE_CSP_ONLY:
+        payload: Any = raw_data
+    else:
+        payload = {"raw_data": raw_data, "use_bbn": True, "bbn_mode": effective_mode}
     try:
         serialized = json.dumps(payload, sort_keys=True, default=str)
     except TypeError:
@@ -244,24 +272,39 @@ def run_scheduling_pipeline(
     max_nodes: Optional[int] = 50_000,
     enable_forward_checking: bool = True,
     use_bbn: bool = False,
+    bbn_mode: Optional[str] = None,
+    model_path: Optional[Union[str, Path]] = None,
     scheduler_fn: Callable[..., ScheduleResult] = generate_timetable,
     assignment_validator_fn: Callable[..., bool] = is_valid_assignment,
     timetable_validator_fn: Callable[..., ValidationReport] = validate_timetable,
 ) -> PipelineExecutionOutcome:
     """
     Executes the complete integrated workflow connecting Student 2's `data.py` and
-    `constraints.py` with Student 1's `scheduler.py`:
+    `constraints.py` with Student 1's `scheduler.py` and the BBN module (`bbn.py`):
 
-    1. Validates and normalizes `raw_data` via `validate_and_prepare_data(raw_data)`.
-       If input validation fails, returns immediately without calling the scheduler.
-    2. Calls `scheduler_fn(tasks, slots, rooms, validator=..., max_nodes=..., enable_forward_checking=...)`.
-    3. Handles search-limit stops (`STATUS_SEARCH_LIMIT_REACHED`), unsatisfiable
-       schedules (`STATUS_UNSATISFIABLE`), and empty-task cases cleanly.
-    4. Runs independent post-scheduling verification via `timetable_validator_fn()`
-       before marking the timetable as valid. If any hard constraint or session count
-       is violated, refuses to mark the result as valid.
+    Supports three explicit scheduling modes via `bbn_mode`:
+      - `'csp_only'`  (or `bbn_mode=None, use_bbn=False`): CSP backtracking only.
+      - `'heuristic'`: CSP + original manually defined heuristic BBN.
+      - `'trained'`:   CSP + data-trained BBN loaded from `models/trained_bbn.json`
+                       (fails cleanly with a clear warning if the trained artifact is
+                       missing or invalid — never silently presents heuristic as trained).
+
+    Legacy calls with `use_bbn=True, bbn_mode=None` pass `bbn.score_slot` directly
+    (which prefers the loaded trained artifact when available) for backwards compatibility.
     """
-    sig = compute_config_signature(raw_data, use_bbn=use_bbn)
+    explicit_mode = str(bbn_mode).strip().lower() if bbn_mode is not None else None
+    if explicit_mode is not None:
+        if explicit_mode not in (BBN_MODE_CSP_ONLY, BBN_MODE_HEURISTIC, BBN_MODE_TRAINED):
+            raise ValueError(
+                f"Invalid bbn_mode {bbn_mode!r}. Expected 'csp_only', 'heuristic', or 'trained'."
+            )
+        effective_use_bbn = explicit_mode != BBN_MODE_CSP_ONLY
+        requested_mode = explicit_mode
+    else:
+        effective_use_bbn = bool(use_bbn)
+        requested_mode = BBN_MODE_TRAINED if effective_use_bbn else BBN_MODE_CSP_ONLY
+
+    sig = compute_config_signature(raw_data, use_bbn=effective_use_bbn, bbn_mode=requested_mode)
 
     try:
         prepared = validate_and_prepare_data(raw_data, raise_on_error=False)
@@ -273,7 +316,9 @@ def run_scheduling_pipeline(
             user_message=f"Unexpected error during data preparation: {exc}",
             suggestions=["Check that all input fields contain valid text or integer values."],
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=BBN_MODE_CSP_ONLY,
         )
 
     input_report: ValidationReport = prepared["validation_report"]
@@ -298,12 +343,60 @@ def run_scheduling_pipeline(
             timetable_audit_report=None,
             prepared_data=prepared,
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=BBN_MODE_CSP_ONLY,
         )
 
+    # Resolve BBN slot scorer honestly according to requested mode
+    active_model_source = BBN_MODE_CSP_ONLY
+    bbn_warning: Optional[str] = None
+    active_scorer: Optional[Callable[..., float]] = None
+    target_model_path = Path(model_path) if model_path is not None else DEFAULT_TRAINED_MODEL_PATH
+
+    if effective_use_bbn:
+        if explicit_mode == BBN_MODE_HEURISTIC:
+            active_scorer = make_slot_scorer(get_heuristic_bbn())
+            active_model_source = BBN_MODE_HEURISTIC
+        elif explicit_mode == BBN_MODE_TRAINED:
+            try:
+                trained_model = load_trained_bbn(model_path=target_model_path)
+            except TrainedBBNLoadError as exc:
+                return PipelineExecutionOutcome(
+                    is_valid_and_successful=False,
+                    stage_failed="BBN_MODEL_LOAD",
+                    status_code="TRAINED_BBN_UNAVAILABLE",
+                    user_message=f"Could not load the data-trained BBN model: {exc}",
+                    suggestions=[
+                        "Run `python scripts/generate_training_data.py` followed by `python train_bbn.py` to generate and train the BBN artifact.",
+                        "Alternatively, explicitly select 'CSP + Original Heuristic BBN' or 'CSP Only' mode.",
+                    ],
+                    input_report=input_report,
+                    schedule_result=None,
+                    timetable_audit_report=None,
+                    prepared_data=prepared,
+                    config_signature=sig,
+                    use_bbn=True,
+                    bbn_mode=BBN_MODE_TRAINED,
+                    bbn_model_source="unavailable",
+                    bbn_warning=str(exc),
+                )
+            active_scorer = make_slot_scorer(trained_model)
+            active_model_source = BBN_MODE_TRAINED
+        else:
+            # Legacy `use_bbn=True` with `bbn_mode=None`: pass `score_slot` directly
+            trained_ok, _, warn_msg = get_trained_bbn_status(model_path=target_model_path)
+            active_scorer = score_slot
+            if trained_ok:
+                active_model_source = BBN_MODE_TRAINED
+            else:
+                active_model_source = BBN_MODE_HEURISTIC
+                bbn_warning = (
+                    f"Trained BBN artifact unavailable ({warn_msg}); legacy `use_bbn=True` "
+                    "fell back to original heuristic CPTs (not labeled as trained)."
+                )
+
     # Create a closure that binds `prepared` as `data` into `assignment_validator_fn`
-    # so `is_valid_assignment(task, slot, room, timetable, data=prepared)` has full
-    # access to the normalized catalogs during backtracking.
     def _bound_validator(task: Any, slot: Any, room: Any, timetable: Sequence[Any]) -> bool:
         try:
             return assignment_validator_fn(task, slot, room, timetable, prepared)
@@ -311,7 +404,7 @@ def run_scheduling_pipeline(
             return assignment_validator_fn(task, slot, room, timetable)
 
     # Stage 2: Invoke Student 1's Backtracking Scheduler
-    # Pass `slot_scorer` ONLY when `use_bbn` is True.
+    # Pass `slot_scorer` ONLY when BBN is enabled.
     scheduler_kwargs: Dict[str, Any] = {
         "tasks": prepared["tasks"],
         "slots": prepared["slots"],
@@ -320,8 +413,8 @@ def run_scheduling_pipeline(
         "max_nodes": max_nodes,
         "enable_forward_checking": enable_forward_checking,
     }
-    if use_bbn:
-        scheduler_kwargs["slot_scorer"] = score_slot
+    if active_scorer is not None:
+        scheduler_kwargs["slot_scorer"] = active_scorer
 
     try:
         schedule_result = scheduler_fn(**scheduler_kwargs)
@@ -335,7 +428,10 @@ def run_scheduling_pipeline(
             input_report=input_report,
             prepared_data=prepared,
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=active_model_source,
+            bbn_warning=bbn_warning,
         )
 
     # Stage 3: Interpret Scheduler Failures (Distinguishing Search Limit vs. Unsatisfiable)
@@ -356,7 +452,10 @@ def run_scheduling_pipeline(
                 timetable_audit_report=None,
                 prepared_data=prepared,
                 config_signature=sig,
-                use_bbn=use_bbn,
+                use_bbn=effective_use_bbn,
+                bbn_mode=requested_mode,
+                bbn_model_source=active_model_source,
+                bbn_warning=bbn_warning,
             )
 
         if schedule_result.status == STATUS_INVALID_INPUT:
@@ -371,7 +470,10 @@ def run_scheduling_pipeline(
                 timetable_audit_report=None,
                 prepared_data=prepared,
                 config_signature=sig,
-                use_bbn=use_bbn,
+                use_bbn=effective_use_bbn,
+                bbn_mode=requested_mode,
+                bbn_model_source=active_model_source,
+                bbn_warning=bbn_warning,
             )
 
         return PipelineExecutionOutcome(
@@ -390,7 +492,10 @@ def run_scheduling_pipeline(
             timetable_audit_report=None,
             prepared_data=prepared,
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=active_model_source,
+            bbn_warning=bbn_warning,
         )
 
     # Stage 4: Independent Post-Scheduling Verification via `validate_timetable()`
@@ -410,7 +515,10 @@ def run_scheduling_pipeline(
             schedule_result=schedule_result,
             prepared_data=prepared,
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=active_model_source,
+            bbn_warning=bbn_warning,
         )
 
     if not audit_report.is_valid:
@@ -430,7 +538,10 @@ def run_scheduling_pipeline(
             timetable_audit_report=audit_report,
             prepared_data=prepared,
             config_signature=sig,
-            use_bbn=use_bbn,
+            use_bbn=effective_use_bbn,
+            bbn_mode=requested_mode,
+            bbn_model_source=active_model_source,
+            bbn_warning=bbn_warning,
         )
 
     return PipelineExecutionOutcome(
@@ -444,7 +555,10 @@ def run_scheduling_pipeline(
         timetable_audit_report=audit_report,
         prepared_data=prepared,
         config_signature=sig,
-        use_bbn=use_bbn,
+        use_bbn=effective_use_bbn,
+        bbn_mode=requested_mode,
+        bbn_model_source=active_model_source,
+        bbn_warning=bbn_warning,
     )
 
 
@@ -592,12 +706,13 @@ def build_master_schedule_dataframe(
     timetable: Sequence[Any],
     slots: Sequence[Dict[str, Any]],
     include_bbn_scores: bool = False,
+    bbn_model: Optional[BBNModel] = None,
 ) -> pd.DataFrame:
     """
     Converts a validated timetable into a flat, sorted Pandas DataFrame containing
     every scheduled session and its complete metadata (also used for CSV export).
     When `include_bbn_scores=True`, appends each session's BBN evidence states and
-    `BBN_Score` (`P(SlotQuality=good | evidence)`).
+    `BBN_Score` (`P(SlotQuality=good | evidence)`) under `bbn_model` (or default).
     """
     slot_by_id: Dict[str, Dict[str, Any]] = {
         str(s.get("id") or s.get("slot_id") or "").strip(): s
@@ -607,7 +722,7 @@ def build_master_schedule_dataframe(
     day_rank = {d.lower(): idx for idx, d in enumerate(CANONICAL_DAY_ORDER)}
     bbn_by_task: Dict[str, Dict[str, Any]] = {}
     if include_bbn_scores:
-        bbn_by_task, _ = evaluate_timetable_sessions(timetable, slots)
+        bbn_by_task, _ = evaluate_timetable_sessions(timetable, slots, model=bbn_model)
 
     rows: List[Dict[str, Any]] = []
     for idx, entry in enumerate(timetable):
