@@ -175,6 +175,8 @@ To prevent apples-to-oranges comparisons across differently calibrated models, e
 smart_college_timetable/
 ├── .devcontainer/devcontainer.json       # Codespaces / Python 3.11 container config
 ├── .streamlit/config.toml                # Light editorial Streamlit theme & headless server
+├── k8s/
+│   └── app.yaml                          # Kubernetes Deployment & NodePort Service manifests
 ├── scripts/
 │   └── generate_training_data.py         # Reproducible 15,000-row synthetic data generator
 ├── data/
@@ -211,6 +213,9 @@ smart_college_timetable/
 ├── timetable_utils.py                    # 3-mode orchestration, staleness hash & CSV export
 ├── train_bbn.py                          # Dedicated CLI BBN parameter-learning pipeline
 ├── evaluate_bbn.py                       # Dedicated CLI held-out & 3-mode evaluation pipeline
+├── Dockerfile                            # Production Python 3.11-slim container image
+├── Jenkinsfile                           # CI/CD build, pytest, and Minikube deploy pipeline
+├── .dockerignore                         # Docker build context exclusions
 ├── requirements.txt                      # Minimal dependencies (streamlit, pandas)
 ├── LICENSE                               # MIT License
 └── README.md                             # Project documentation
@@ -251,6 +256,17 @@ python -m unittest discover -s tests -v
 ```bash
 streamlit run app.py
 ```
+*(The trained model artifact `models/trained_bbn.json` is pre-committed, so the app loads the trained BBN immediately without retraining on startup.)*
+
+### 7. Deployment Options (Streamlit Cloud, Docker & Kubernetes)
+
+- **Streamlit Community Cloud:** Connected directly to `main` with main file path `app.py` at https://smart-college-timetable-generator.streamlit.app/ (auto-redeploys on push).
+- **Docker:**
+  ```bash
+  docker build -t timetable:latest .
+  docker run --rm -p 8501:8501 timetable:latest
+  ```
+- **CI/CD & Kubernetes:** `Jenkinsfile` builds the Docker image, executes the full automated test suite (`python -m pytest -q -p no:cacheprovider`), loads the image into Minikube, and applies `k8s/app.yaml`.
 
 ---
 
