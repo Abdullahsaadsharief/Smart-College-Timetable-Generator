@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, MutableMapping, Optional, Sequence, Tuple
 
@@ -71,7 +72,10 @@ from timetable_utils import (
     build_weekly_grid_dataframe,
     compute_config_signature,
     compute_dashboard_metrics,
+    compute_workload_breakdowns,
+    delete_subject_from_dataset,
     export_timetable_to_csv,
+    restore_subject_to_dataset,
     run_scheduling_pipeline,
 )
 
@@ -102,6 +106,12 @@ def _html(markup: str) -> None:
     """Renders HTML safely without triggering CommonMark 4-space code blocks."""
     cleaned = "\n".join(line.lstrip() for line in markup.splitlines() if line.strip())
     st.markdown(cleaned, unsafe_allow_html=True)
+
+
+def _safe_widget_key_token(val: Any) -> str:
+    """Converts an entity ID into a clean Streamlit widget key token."""
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(val or "").strip())
+    return cleaned.strip("_") or "item"
 
 
 def _extract_field(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -187,6 +197,16 @@ class TimetableSessionStateManager:
             self.store["active_section"] = "Dashboard"
         if "comparison_snapshot" not in self.store:
             self.store["comparison_snapshot"] = None
+        if "comparison_signature" not in self.store:
+            self.store["comparison_signature"] = ""
+        if "pending_delete_subject" not in self.store:
+            self.store["pending_delete_subject"] = None
+        if "last_deleted_subject" not in self.store:
+            self.store["last_deleted_subject"] = None
+        if "subject_action_feedback" not in self.store:
+            self.store["subject_action_feedback"] = None
+        if "outdated_reason" not in self.store:
+            self.store["outdated_reason"] = None
 
     @property
     def use_bbn(self) -> bool:
@@ -240,6 +260,27 @@ class TimetableSessionStateManager:
             return False
         return last_sig != self.current_signature()
 
+    def dataset_signature(self) -> str:
+        """SHA-256 fingerprint of `raw_data` alone (used to detect stale 3-mode comparisons)."""
+        return compute_config_signature(
+            self.raw_data,
+            use_bbn=False,
+            bbn_mode=BBN_MODE_CSP_ONLY,
+        )
+
+    def is_comparison_outdated(self) -> bool:
+        """
+        Returns True if a 3-mode comparison snapshot exists from an earlier
+        dataset signature that no longer matches the active dataset.
+        """
+        snap = self.store.get("comparison_snapshot")
+        if not snap:
+            return False
+        snap_sig = str(snap.get("config_signature") or self.store.get("comparison_signature") or "")
+        if not snap_sig:
+            return False
+        return snap_sig != self.dataset_signature()
+
     def load_sample_dataset(self) -> Dict[str, Any]:
         """Reloads `data/sample_data.json` into session state and clears stale results."""
         sample = copy.deepcopy(load_sample_data())
@@ -247,12 +288,22 @@ class TimetableSessionStateManager:
         self.store["last_outcome"] = None
         self.store["last_generated_signature"] = ""
         self.store["comparison_snapshot"] = None
+        self.store["comparison_signature"] = ""
+        self.store["pending_delete_subject"] = None
+        self.store["last_deleted_subject"] = None
+        self.store["subject_action_feedback"] = None
+        self.store["outdated_reason"] = None
         return sample
 
     def load_custom_dataset(self, custom_data: Dict[str, Any]) -> None:
         """Replaces active configuration with a user-supplied JSON dictionary."""
         self.store["raw_data"] = copy.deepcopy(custom_data)
         self.store["comparison_snapshot"] = None
+        self.store["comparison_signature"] = ""
+        self.store["pending_delete_subject"] = None
+        self.store["last_deleted_subject"] = None
+        self.store["subject_action_feedback"] = None
+        self.store["outdated_reason"] = None
 
     # --- Configuration Mutators ---
 
@@ -360,7 +411,99 @@ class TimetableSessionStateManager:
         if not updated:
             subjects.append(new_entry)
         self.raw_data["subjects"] = subjects
-        self.store["comparison_snapshot"] = None
+        if self.store.get("outdated_reason"):
+            self.store["outdated_reason"] = None
+
+    def delete_subject(
+        self,
+        subject_id: str,
+        group_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Deletes a subject or laboratory course from the active session dataset
+        via `delete_subject_from_dataset()`, preserves all shared resources
+        (faculty, rooms, groups, slots), stores temporary Undo history, and
+        marks any previously generated timetable & comparison snapshot outdated.
+        """
+        had_prior_timetable = (
+            self.last_outcome is not None and bool(self.store.get("last_generated_signature", ""))
+        )
+        result = delete_subject_from_dataset(self.raw_data, subject_id, group_id=group_id)
+        if not result.get("deleted"):
+            self.store["pending_delete_subject"] = None
+            return {
+                **result,
+                "timetable_outdated": self.is_result_outdated(),
+                "outdated_message": None,
+            }
+
+        removed = result["subject"]
+        removed_id = str(removed.get("id") or removed.get("subject_id") or subject_id).strip()
+        self.store["raw_data"] = result["updated_data"]
+        self.store["pending_delete_subject"] = None
+        self.store["last_deleted_subject"] = {
+            "subject": copy.deepcopy(removed),
+            "index": result["removed_index"],
+        }
+
+        timetable_outdated = self.is_result_outdated()
+        outdated_message: Optional[str] = None
+        if had_prior_timetable and timetable_outdated:
+            outdated_message = (
+                f"Subject {removed_id} has been deleted. Your existing timetable is outdated. "
+                "Please regenerate the timetable to reflect the updated dataset."
+            )
+            self.store["outdated_reason"] = outdated_message
+
+        return {
+            **result,
+            "timetable_outdated": timetable_outdated,
+            "outdated_message": outdated_message,
+        }
+
+    def undo_last_subject_deletion(self) -> Dict[str, Any]:
+        """
+        Restores the most recently deleted subject back to its original position
+        in the active dataset, preventing duplicates and invalidating any affected
+        timetable.
+        """
+        undo_entry = self.store.get("last_deleted_subject")
+        if not isinstance(undo_entry, dict) or not isinstance(undo_entry.get("subject"), dict):
+            return {
+                "restored": False,
+                "message": "No deleted subject available to undo.",
+                "timetable_outdated": self.is_result_outdated(),
+            }
+
+        res = restore_subject_to_dataset(
+            self.raw_data,
+            undo_entry["subject"],
+            index=undo_entry.get("index"),
+        )
+        if not res.get("restored"):
+            return {
+                **res,
+                "timetable_outdated": self.is_result_outdated(),
+            }
+
+        restored_sub = res["subject"]
+        restored_id = str(restored_sub.get("id") or restored_sub.get("subject_id") or "").strip()
+        self.store["raw_data"] = res["updated_data"]
+        self.store["last_deleted_subject"] = None
+
+        timetable_outdated = self.is_result_outdated()
+        if timetable_outdated:
+            self.store["outdated_reason"] = (
+                f"Subject {restored_id} has been restored. Your existing timetable is outdated. "
+                "Please regenerate the timetable to include it."
+            )
+        else:
+            self.store["outdated_reason"] = None
+
+        return {
+            **res,
+            "timetable_outdated": timetable_outdated,
+        }
 
     def add_or_update_room(
         self,
@@ -418,6 +561,7 @@ class TimetableSessionStateManager:
         outcome = run_scheduling_pipeline(**kwargs)
         self.store["last_outcome"] = outcome
         self.store["last_generated_signature"] = outcome.config_signature
+        self.store["outdated_reason"] = None
         return outcome
 
 
@@ -1155,6 +1299,104 @@ details[data-testid="stExpander"] summary {
   background: #EEF2FF;
   color: #3730A3;
   border-color: #C7D2FE;
+}
+
+/* Subject & Lab Card Containers with Native Delete Action */
+.sub-card-accent {
+  height: 3.5px;
+  border-radius: 999px;
+  margin: -0.3rem 0 0.65rem 0;
+}
+.sub-card-divider {
+  border-top: 1px solid #F1F5F9;
+  margin: 0.6rem 0 0.45rem 0;
+}
+.sub-card-foot-meta {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748B;
+  padding-top: 0.35rem;
+}
+
+/* Subtle Destructive Delete Button inside Subject Cards */
+[class*="st-key-del_sub_"] button {
+  background: #FFF1F2 !important;
+  color: #BE123C !important;
+  border: 1px solid #FECDD3 !important;
+  border-radius: 9px !important;
+  padding: 0.28rem 0.72rem !important;
+  min-height: 2.05rem !important;
+  font-size: 0.78rem !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+  transition: all 0.15s ease !important;
+}
+[class*="st-key-del_sub_"] button:hover {
+  background: #FFE4E6 !important;
+  border-color: #FB7185 !important;
+  color: #9F1239 !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 3px 10px rgba(225, 29, 72, 0.14) !important;
+}
+[class*="st-key-del_sub_"] button svg {
+  color: #BE123C !important;
+  fill: #BE123C !important;
+}
+
+/* Primary Destructive Confirm Delete Button inside Dialog */
+[class*="st-key-confirm_delete_subject_btn"] button {
+  background: linear-gradient(135deg, #E11D48 0%, #BE123C 100%) !important;
+  color: #FFFFFF !important;
+  border: none !important;
+  border-radius: 10px !important;
+  font-weight: 700 !important;
+  box-shadow: 0 4px 12px rgba(225, 29, 72, 0.28) !important;
+}
+[class*="st-key-confirm_delete_subject_btn"] button:hover {
+  filter: brightness(1.06) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 6px 16px rgba(225, 29, 72, 0.36) !important;
+}
+
+/* Undo Last Deletion Bar & Empty State Card */
+.undo-banner {
+  background: #F8FAFC;
+  border: 1px solid #CBD5E1;
+  border-left: 4px solid #4F46E5;
+  border-radius: 12px;
+  padding: 0.65rem 0.95rem;
+  font-size: 0.83rem;
+  color: #1E293B;
+}
+.empty-state-card {
+  background: #FFFFFF;
+  border: 1.5px dashed #CBD5E1;
+  border-radius: 16px;
+  padding: 2.1rem 1.5rem;
+  text-align: center;
+  margin-bottom: 1rem;
+  box-shadow: var(--shadow-sm);
+}
+.delete-confirm-box {
+  background: #FFF1F2;
+  border: 1px solid #FECDD3;
+  border-left: 4px solid #E11D48;
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  margin: 0.65rem 0 0.85rem 0;
+  font-size: 0.85rem;
+  color: #334155;
+  line-height: 1.6;
+}
+.outdated-banner {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-left: 4px solid #D97706;
+  border-radius: 14px;
+  padding: 0.95rem 1.15rem;
+  margin-bottom: 1rem;
+  color: #78350F;
 }
 
 /* Health Check Banner */
@@ -2532,10 +2774,14 @@ def _render_header(manager: TimetableSessionStateManager) -> None:
     )
 
     if manager.is_result_outdated():
-        st.warning(
-            "Configuration inputs or the **Use BBN slot ranking** setting have been modified since the last timetable was generated. "
-            "Go to **Generate Timetable** and click **Regenerate Timetable** to compute an updated schedule."
-        )
+        outdated_reason = manager.store.get("outdated_reason")
+        if outdated_reason:
+            st.warning(str(outdated_reason))
+        else:
+            st.warning(
+                "Configuration inputs or the **Use BBN slot ranking** setting have been modified since the last timetable was generated. "
+                "Go to **Generate Timetable** and click **Regenerate Timetable** to compute an updated schedule."
+            )
 
 
 def _render_dashboard(manager: TimetableSessionStateManager) -> None:
@@ -2571,10 +2817,10 @@ def _render_dashboard(manager: TimetableSessionStateManager) -> None:
         f'<div class="kpi-value">{metrics["total_weekly_sessions"]}</div>'
         f'<div class="kpi-sub">{metrics["total_required_periods"]} total period-hours required</div></div>'
 
-        f'<div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Laboratory Sessions</span>'
+        f'<div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Laboratory Courses</span>'
         f'<span class="kpi-icon" style="background:#F5F3FF; color:#7C3AED;">LB</span></div>'
-        f'<div class="kpi-value">{metrics["lab_sessions_count"]}</div>'
-        f'<div class="kpi-sub">Multi-period consecutive lab blocks</div></div>'
+        f'<div class="kpi-value">{metrics["lab_courses_count"]}</div>'
+        f'<div class="kpi-sub">{metrics["lab_sessions_count"]} weekly lab session(s)</div></div>'
 
         f'<div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Available Time Slots</span>'
         f'<span class="kpi-icon" style="background:#ECFDF5; color:#059669;">TS</span></div>'
@@ -2698,6 +2944,32 @@ def _render_dashboard(manager: TimetableSessionStateManager) -> None:
             '<div class="ui-card-sub">Assigned weekly periods out of each instructor\'s open slots</div>'
             f'{inner_f}</div>'
         )
+
+    # Student Group Weekly Workload Breakdown (updates live when subjects are added/deleted)
+    workloads = compute_workload_breakdowns(manager.raw_data)
+    group_list = manager.raw_data.get("groups") or []
+    grp_bars: List[str] = []
+    for g in group_list:
+        gid = str(g.get("id") or g.get("group_id") or "").strip()
+        gname = str(g.get("name") or gid).strip()
+        g_stats = workloads["groups"].get(gid, {"subjects": 0, "sessions": 0, "periods": 0})
+        pct_g = min(100.0, (g_stats["periods"] / max(1, total_slots)) * 100.0)
+        g_color = "#E11D48" if g_stats["periods"] > total_slots else ("#D97706" if pct_g > 75 else "#4F46E5")
+        grp_bars.append(
+            f'<div class="bar-row">'
+            f'<div class="bar-meta"><span class="bar-name">{_esc(gname)} '
+            f'<span style="color:#64748B; font-weight:500;">({_esc(gid)})</span></span>'
+            f'<span class="bar-val">{g_stats["subjects"]} subj · {g_stats["sessions"]} sess · {g_stats["periods"]} / {total_slots}p ({pct_g:.0f}%)</span></div>'
+            f'<div class="bar-track"><div class="bar-fill" style="width:{pct_g:.1f}%; background:{g_color};"></div></div>'
+            f'</div>'
+        )
+    inner_g = "".join(grp_bars) if grp_bars else '<div style="color:#94A3B8; font-size:0.84rem;">No student groups configured.</div>'
+    _html(
+        '<div class="ui-card">'
+        '<div class="ui-card-title">Student Group Weekly Workload</div>'
+        '<div class="ui-card-sub">Active subjects, weekly sessions, and required periods per section</div>'
+        f'{inner_g}</div>'
+    )
 
     _html(
         '<div class="algo-grid">'
@@ -2830,6 +3102,82 @@ def _render_timetable_configuration(manager: TimetableSessionStateManager) -> No
                         st.rerun()
 
 
+def _render_delete_confirmation_body(
+    manager: TimetableSessionStateManager,
+    target: Dict[str, Any],
+) -> None:
+    """Shared confirmation body used by `@st.dialog('Delete Subject?')` and inline fallback."""
+    sid = str(target.get("id") or "").strip()
+    sname = str(target.get("name") or sid).strip()
+    fid = str(target.get("faculty_id") or "").strip()
+    fname = str(target.get("faculty_name") or fid).strip()
+    gid = str(target.get("group_id") or "").strip()
+    sess = int(target.get("weekly_sessions", 1))
+    dur = int(target.get("duration", 1))
+    tot_p = sess * dur
+    fac_display = f"{fname} ({fid})" if fname and fname != fid else fid
+    sess_display = (
+        f"{sess} ({dur} consecutive periods each = {tot_p} periods/week)"
+        if dur > 1
+        else f"{sess}"
+    )
+
+    st.markdown(f"Are you sure you want to delete **{sname} ({sid})**?")
+    _html(
+        f'<div class="delete-confirm-box">'
+        f'<strong>Faculty:</strong> {_esc(fac_display)}<br/>'
+        f'<strong>Student Group:</strong> {_esc(gid)}<br/>'
+        f'<strong>Weekly Sessions:</strong> {_esc(sess_display)}'
+        f'</div>'
+    )
+    st.caption(
+        "Deleting this subject will remove its scheduling requirements from the active dataset. "
+        "Any previously generated timetable will need to be regenerated."
+    )
+
+    c_cancel, c_confirm = st.columns(2)
+    with c_cancel:
+        if st.button("Cancel", key="cancel_delete_subject_btn", **_full_width_kwargs()):
+            manager.store["pending_delete_subject"] = None
+            st.rerun()
+    with c_confirm:
+        if st.button(
+            "Confirm Delete",
+            icon=":material/delete:",
+            key="confirm_delete_subject_btn",
+            **_full_width_kwargs(),
+        ):
+            res = manager.delete_subject(subject_id=sid, group_id=gid)
+            if res.get("deleted"):
+                manager.store["subject_action_feedback"] = {
+                    "level": "success",
+                    "message": res["message"],
+                    "outdated_notice": res.get("outdated_message"),
+                }
+            else:
+                manager.store["subject_action_feedback"] = {
+                    "level": "warning",
+                    "message": res["message"],
+                    "outdated_notice": None,
+                }
+            st.rerun()
+
+
+if st is not None and hasattr(st, "dialog"):
+    @st.dialog("Delete Subject?")
+    def _open_delete_subject_dialog(
+        manager: TimetableSessionStateManager,
+        target: Dict[str, Any],
+    ) -> None:
+        _render_delete_confirmation_body(manager, target)
+else:
+    def _open_delete_subject_dialog(
+        manager: TimetableSessionStateManager,
+        target: Dict[str, Any],
+    ) -> None:
+        manager.store["pending_delete_subject"] = copy.deepcopy(target)
+
+
 def _render_subjects_and_faculty(manager: TimetableSessionStateManager) -> None:
     _html(
         '<div class="section-heading">'
@@ -2861,43 +3209,156 @@ def _render_subjects_and_faculty(manager: TimetableSessionStateManager) -> None:
     tab_subjects, tab_faculty = st.tabs(["Subjects & Lab Requirements", "Faculty Availability Matrix"])
 
     with tab_subjects:
+        # Consume and render any post-action notification cleanly after rerun
+        feedback = manager.store.get("subject_action_feedback")
+        if isinstance(feedback, dict):
+            manager.store["subject_action_feedback"] = None
+            lvl = feedback.get("level", "info")
+            msg = str(feedback.get("message") or "")
+            if msg:
+                if lvl == "success":
+                    st.success(msg)
+                elif lvl == "warning":
+                    st.warning(msg)
+                elif lvl == "error":
+                    st.error(msg)
+                else:
+                    st.info(msg)
+            outdated_note = feedback.get("outdated_notice")
+            if outdated_note:
+                st.warning(str(outdated_note))
+
+        # Optional safety enhancement: Undo Last Deletion bar
+        undo_entry = manager.store.get("last_deleted_subject")
+        if isinstance(undo_entry, dict) and isinstance(undo_entry.get("subject"), dict):
+            u_sub = undo_entry["subject"]
+            u_id = str(u_sub.get("id") or u_sub.get("subject_id") or "").strip()
+            u_name = str(u_sub.get("name") or u_id).strip()
+            u_grp = str(u_sub.get("group_id") or u_sub.get("student_group") or "").strip()
+            u_col1, u_col2 = st.columns([3.2, 1.15])
+            with u_col1:
+                _html(
+                    f'<div class="undo-banner">'
+                    f'<strong>Recently deleted:</strong> {_esc(u_name)} '
+                    f'(<span style="font-family:JetBrains Mono,monospace;">{_esc(u_id)}</span>'
+                    f'{(" · " + _esc(u_grp)) if u_grp else ""}) — restore it with one click if removed by mistake.'
+                    f'</div>'
+                )
+            with u_col2:
+                if st.button(
+                    "Undo Last Deletion",
+                    icon=":material/undo:",
+                    key="undo_last_subject_delete_btn",
+                    **_full_width_kwargs(),
+                ):
+                    u_res = manager.undo_last_subject_deletion()
+                    manager.store["subject_action_feedback"] = {
+                        "level": "success" if u_res.get("restored") else "warning",
+                        "message": u_res.get("message", ""),
+                        "outdated_notice": (
+                            manager.store.get("outdated_reason")
+                            if u_res.get("restored") and u_res.get("timetable_outdated")
+                            else None
+                        ),
+                    }
+                    st.rerun()
+            st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
+
+        # Inline confirmation fallback only when `st.dialog` is unavailable
+        if (st is None or not hasattr(st, "dialog")) and isinstance(manager.store.get("pending_delete_subject"), dict):
+            with st.container(border=True):
+                st.markdown("#### Delete Subject?")
+                _render_delete_confirmation_body(manager, manager.store["pending_delete_subject"])
+
         subjects = manager.raw_data.get("subjects") or []
         if subjects:
-            cards: List[str] = []
-            for sub in subjects:
-                sid = str(sub.get("id") or sub.get("subject_id") or "")
-                sname = str(sub.get("name") or sid)
-                fid = str(sub.get("faculty_id") or sub.get("faculty") or "")
-                fname = fac_name_map.get(fid, fid)
-                gid = str(sub.get("group_id") or sub.get("student_group") or "")
-                sess = int(sub.get("weekly_sessions", sub.get("required_sessions", 1)))
-                dur = int(sub.get("duration", 1))
-                rtype = str(sub.get("room_type") or sub.get("required_room_type") or "classroom").lower()
-                cap = int(sub.get("required_capacity", 0))
-                res_list = sub.get("required_resources") or []
-                is_lab = rtype in ("lab", "laboratory") or dur > 1
-                _, accent, _, _, pill_bg = _subject_colors(sid)
-                type_chip = '<span class="chip lab">LAB</span>' if is_lab else '<span class="chip lec">LECTURE</span>'
-                res_chips = "".join(f'<span class="chip">{_esc(r)}</span>' for r in res_list) or '<span class="chip">standard</span>'
-                cards.append(
-                    f'<div class="entity-card" style="border-top:3px solid {accent};">'
-                    f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">'
-                    f'<span class="chip mono" style="background:{pill_bg}; color:{accent}; border-color:transparent;">{_esc(sid)}</span>'
-                    f'{type_chip}</div>'
-                    f'<div style="font-weight:700; font-size:0.95rem; color:#0F172A; margin-bottom:0.4rem;">{_esc(sname)}</div>'
-                    f'<div style="font-size:0.8rem; color:#475569; line-height:1.55; margin-bottom:0.45rem;">'
-                    f'<strong>Faculty:</strong> {_esc(fname)} ({_esc(fid)})<br/>'
-                    f'<strong>Group:</strong> {_esc(gid)} · <strong>Seats:</strong> {cap}<br/>'
-                    f'<strong>Load:</strong> {sess} session(s)/wk × {dur} period(s)</div>'
-                    f'<div>{res_chips}</div></div>'
-                )
-            _html(f'<div class="entity-grid">{"".join(cards)}</div>')
+            seen_key_counts: Dict[str, int] = {}
+            for row_start in range(0, len(subjects), 3):
+                row_items = subjects[row_start : row_start + 3]
+                cols = st.columns(3, gap="medium")
+                for col, sub in zip(cols, row_items):
+                    sid = str(sub.get("id") or sub.get("subject_id") or "").strip()
+                    sname = str(sub.get("name") or sid).strip()
+                    fid = str(sub.get("faculty_id") or sub.get("faculty") or "").strip()
+                    fname = fac_name_map.get(fid, fid)
+                    gid = str(sub.get("group_id") or sub.get("student_group") or "").strip()
+                    sess = int(sub.get("weekly_sessions", sub.get("required_sessions", 1)))
+                    dur = int(sub.get("duration", 1))
+                    rtype = str(sub.get("room_type") or sub.get("required_room_type") or "classroom").lower()
+                    cap = int(sub.get("required_capacity", 0))
+                    res_list = sub.get("required_resources") or []
+                    is_lab = rtype in ("lab", "laboratory") or dur > 1
+                    _, accent, _, _, pill_bg = _subject_colors(sid)
+                    type_chip = '<span class="chip lab">LAB</span>' if is_lab else '<span class="chip lec">LECTURE</span>'
+                    res_chips = "".join(f'<span class="chip">{_esc(r)}</span>' for r in res_list) or '<span class="chip">standard</span>'
+
+                    base_token = f"{_safe_widget_key_token(sid)}__{_safe_widget_key_token(gid)}"
+                    occ = seen_key_counts.get(base_token, 0)
+                    seen_key_counts[base_token] = occ + 1
+                    unique_key = f"del_sub_{base_token}" if occ == 0 else f"del_sub_{base_token}_{occ}"
+
+                    with col:
+                        with st.container(border=True):
+                            _html(
+                                f'<div class="sub-card-accent" style="background:{accent};"></div>'
+                                f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">'
+                                f'<span class="chip mono" style="background:{pill_bg}; color:{accent}; border-color:transparent;">{_esc(sid)}</span>'
+                                f'{type_chip}</div>'
+                                f'<div style="font-weight:700; font-size:0.95rem; color:#0F172A; margin-bottom:0.38rem;">{_esc(sname)}</div>'
+                                f'<div style="font-size:0.8rem; color:#475569; line-height:1.55; margin-bottom:0.45rem;">'
+                                f'<strong>Faculty:</strong> {_esc(fname)} ({_esc(fid)})<br/>'
+                                f'<strong>Group:</strong> {_esc(gid)} · <strong>Seats:</strong> {cap}<br/>'
+                                f'<strong>Load:</strong> {sess} session(s)/wk × {dur} period(s)</div>'
+                                f'<div>{res_chips}</div>'
+                                f'<div class="sub-card-divider"></div>'
+                            )
+                            foot_l, foot_r = st.columns([1.25, 1.05])
+                            with foot_l:
+                                _html(f'<div class="sub-card-foot-meta">{sess * dur} period(s)/wk</div>')
+                            with foot_r:
+                                if st.button(
+                                    "Delete",
+                                    icon=":material/delete:",
+                                    key=unique_key,
+                                    help=f"Delete {sname} ({sid}) for {gid}",
+                                    **_full_width_kwargs(),
+                                ):
+                                    target_payload = {
+                                        "id": sid,
+                                        "name": sname,
+                                        "faculty_id": fid,
+                                        "faculty_name": fname,
+                                        "group_id": gid,
+                                        "weekly_sessions": sess,
+                                        "duration": dur,
+                                        "room_type": rtype,
+                                    }
+                                    manager.store["pending_delete_subject"] = target_payload
+                                    _open_delete_subject_dialog(manager, target_payload)
+
             with st.expander("View Raw Subjects Table", expanded=False):
                 st.dataframe(pd.DataFrame(subjects), hide_index=True, **_full_width_kwargs())
         else:
-            st.info("No subjects configured.")
+            _html(
+                '<div class="empty-state-card">'
+                '<div style="font-size:1.05rem; font-weight:800; color:#0F172A; margin-bottom:0.35rem;">'
+                'No Subjects or Laboratory Courses Configured</div>'
+                '<div style="font-size:0.86rem; color:#475569; max-width:560px; margin:0 auto;">'
+                'No subjects or laboratory courses are currently available. Add a subject using the form below or load a sample dataset.'
+                '</div></div>'
+            )
+            ec1, ec2, _ = st.columns([1.15, 1.4, 1.45])
+            with ec1:
+                if st.button("Load Sample Data", key="empty_restore_sample_btn", type="primary", **_full_width_kwargs()):
+                    manager.load_sample_dataset()
+                    st.rerun()
+            with ec2:
+                if DEFAULT_DEMANDING_DATA_PATH.exists():
+                    if st.button("Load Extended Benchmark (35s)", key="empty_restore_bench_btn", **_full_width_kwargs()):
+                        manager.load_custom_dataset(load_data_from_json(DEFAULT_DEMANDING_DATA_PATH))
+                        st.rerun()
 
-        with st.expander("Add or Update Subject / Laboratory Course", expanded=False):
+        with st.expander("Add or Update Subject / Laboratory Course", expanded=not bool(subjects)):
             with st.form("subject_form"):
                 c1, c2 = st.columns(2)
                 sub_id = c1.text_input("Subject ID (e.g., DSA, DSA_LAB)", value="CN")
@@ -2918,20 +3379,27 @@ def _render_subjects_and_faculty(manager: TimetableSessionStateManager) -> None:
                     value="projector",
                 )
                 if st.form_submit_button("Save Subject", type="primary"):
-                    res_list = [r.strip() for r in req_res_str.split(",") if r.strip()]
-                    manager.add_or_update_subject(
-                        subject_id=sub_id,
-                        name=sub_name,
-                        faculty_id=fac_id,
-                        group_id=grp_id,
-                        weekly_sessions=int(weekly_sessions),
-                        duration=int(duration),
-                        room_type=room_type,
-                        required_capacity=int(req_cap),
-                        required_resources=res_list,
-                    )
-                    st.success(f"Saved subject '{sub_id.strip()}'.")
-                    st.rerun()
+                    if not sub_id.strip():
+                        st.error("Subject ID cannot be empty.")
+                    else:
+                        res_list = [r.strip() for r in req_res_str.split(",") if r.strip()]
+                        manager.add_or_update_subject(
+                            subject_id=sub_id,
+                            name=sub_name or sub_id,
+                            faculty_id=fac_id,
+                            group_id=grp_id,
+                            weekly_sessions=int(weekly_sessions),
+                            duration=int(duration),
+                            room_type=room_type,
+                            required_capacity=int(req_cap),
+                            required_resources=res_list,
+                        )
+                        manager.store["subject_action_feedback"] = {
+                            "level": "success",
+                            "message": f"Saved subject '{(sub_name or sub_id).strip()} ({sub_id.strip()})'.",
+                            "outdated_notice": None,
+                        }
+                        st.rerun()
 
     with tab_faculty:
         faculty_list = manager.raw_data.get("faculty") or []
@@ -3101,6 +3569,11 @@ def _render_outcome_banners_and_grids(
 ) -> None:
     """Renders validation status, stats, BBN score cards, color-coded timetable grid, session table, and CSV download."""
     if not outcome.is_valid_and_successful:
+        if manager.is_result_outdated():
+            st.warning(
+                "This error reflects a previous dataset/configuration that has since been modified. "
+                "Click **Regenerate Timetable** to re-run validation and scheduling on the updated dataset."
+            )
         st.error(f"**[{outcome.status_code}]** {outcome.user_message}")
 
         if outcome.stage_failed == "INPUT_VALIDATION" and outcome.input_report is not None:
@@ -3131,6 +3604,37 @@ def _render_outcome_banners_and_grids(
     audit = outcome.timetable_audit_report
     prepared = outcome.prepared_data or {}
     slots = prepared.get("slots") or []
+    is_outdated = manager.is_result_outdated()
+
+    if is_outdated:
+        reason = manager.store.get("outdated_reason") or (
+            "The active dataset or solver configuration changed since this timetable was generated. "
+            "Please regenerate the timetable before using or exporting it."
+        )
+        _html(
+            f'<div class="outdated-banner">'
+            f'<div style="font-weight:800; font-size:0.95rem; margin-bottom:0.2rem;">Outdated Timetable Result — Regeneration Required</div>'
+            f'<div style="font-size:0.83rem;">{_esc(reason)}</div>'
+            f'<div style="font-size:0.78rem; margin-top:0.35rem; opacity:0.88;">'
+            f'CSV export is disabled until a fresh conflict-free schedule is generated on the current dataset.'
+            f'</div></div>'
+        )
+        dl_col, _ = st.columns([1.6, 2.4])
+        with dl_col:
+            st.download_button(
+                label="Download Timetable CSV (Disabled — Outdated)",
+                data=b"",
+                file_name="generated_timetable.csv",
+                mime="text/csv",
+                disabled=True,
+                key="disabled_outdated_csv_btn",
+                **_full_width_kwargs(),
+            )
+        with st.expander("View Previous (Outdated) Timetable Snapshot — Read-Only", expanded=False):
+            if res is not None:
+                stale_df = build_master_schedule_dataframe(res.timetable, slots, include_bbn_scores=False)
+                st.dataframe(stale_df, hide_index=True, **_full_width_kwargs())
+        return
 
     audit_summary = audit.summary if audit is not None else "Independent constraint audit passed with 0 conflicts."
     _html(
@@ -3345,6 +3849,18 @@ def _render_generate_timetable(manager: TimetableSessionStateManager) -> None:
         f'</div></div>'
     )
 
+    has_subjects = bool(manager.raw_data.get("subjects"))
+    if not has_subjects:
+        _html(
+            '<div class="empty-state-card" style="padding:1.35rem 1.25rem; text-align:left; border-style:solid; border-color:#FDE68A; background:#FFFBEB;">'
+            '<div style="font-weight:800; font-size:0.95rem; color:#78350F; margin-bottom:0.25rem;">'
+            'Timetable Generation Disabled — No Subjects Available</div>'
+            '<div style="font-size:0.84rem; color:#92400E;">'
+            'No subjects or laboratory courses are currently configured in the active dataset. '
+            'Add at least one subject under <strong>Subjects &amp; Faculty</strong> or click <strong>Load Sample Data</strong> in the left sidebar.'
+            '</div></div>'
+        )
+
     button_label = (
         "Regenerate Timetable (Configuration Updated)"
         if manager.is_result_outdated() or manager.last_outcome is not None
@@ -3353,21 +3869,24 @@ def _render_generate_timetable(manager: TimetableSessionStateManager) -> None:
 
     btn_col1, btn_col2 = st.columns([2, 1.45])
     with btn_col1:
-        if st.button(button_label, type="primary", **_full_width_kwargs()):
+        if st.button(button_label, type="primary", disabled=not has_subjects, **_full_width_kwargs()):
             with st.spinner("Validating inputs and running constraint-satisfaction backtracking solver..."):
                 manager.generate_or_regenerate_timetable()
             st.rerun()
     with btn_col2:
-        if st.button("Compare All 3 Modes Side-by-Side", **_full_width_kwargs()):
+        if st.button("Compare All 3 Modes Side-by-Side", disabled=not has_subjects, **_full_width_kwargs()):
             with st.spinner("Benchmarking CSP Only vs. Heuristic BBN vs. Data-Trained BBN..."):
                 max_n = int(manager.store.get("max_nodes", 50_000))
                 fc = bool(manager.store.get("enable_forward_checking", True))
+                cur_sig = manager.dataset_signature()
                 ok_tr, tr_m, err_tr = get_trained_bbn_status(DEFAULT_TRAINED_MODEL_PATH)
                 if not ok_tr or tr_m is None:
                     manager.store["comparison_snapshot"] = {
                         "ok": False,
                         "msg": f"Trained BBN artifact unavailable: {err_tr}",
+                        "config_signature": cur_sig,
                     }
+                    manager.store["comparison_signature"] = cur_sig
                 else:
                     comp = compare_scheduling_modes(
                         raw_data=manager.raw_data,
@@ -3384,17 +3903,26 @@ def _render_generate_timetable(manager: TimetableSessionStateManager) -> None:
                             "note": comp["reference_scoring_note"],
                             "avg_base": modes[BBN_MODE_CSP_ONLY]["shared_trained_ref_avg_score"],
                             "avg_bbn": modes[BBN_MODE_TRAINED]["shared_trained_ref_avg_score"],
+                            "config_signature": cur_sig,
                         }
+                        manager.store["comparison_signature"] = cur_sig
                     else:
                         failed_m = next(m for m in modes if not modes[m]["is_valid_and_successful"])
                         manager.store["comparison_snapshot"] = {
                             "ok": False,
                             "msg": f"Mode '{failed_m}' failed with status {modes[failed_m]['status_code']}.",
+                            "config_signature": cur_sig,
                         }
+                        manager.store["comparison_signature"] = cur_sig
 
     snap = manager.store.get("comparison_snapshot")
     if snap:
-        if snap.get("ok") and "modes" in snap:
+        if manager.is_comparison_outdated():
+            st.warning(
+                "Previous **3-Mode Comparison** results are outdated because the active dataset or solver configuration changed. "
+                "Click **Compare All 3 Modes Side-by-Side** to recompute on the updated dataset."
+            )
+        elif snap.get("ok") and "modes" in snap:
             modes = snap["modes"]
             m_csp = modes[BBN_MODE_CSP_ONLY]
             m_heu = modes[BBN_MODE_HEURISTIC]

@@ -179,6 +179,8 @@ def compute_dashboard_metrics(raw_data: Dict[str, Any]) -> Dict[str, int]:
     if not isinstance(raw_data, dict):
         return {
             "total_subjects": 0,
+            "lab_courses_count": 0,
+            "lecture_courses_count": 0,
             "total_faculty": 0,
             "total_rooms": 0,
             "classrooms_count": 0,
@@ -211,6 +213,8 @@ def compute_dashboard_metrics(raw_data: Dict[str, Any]) -> Dict[str, int]:
     total_weekly_sessions = 0
     lab_sessions_count = 0
     lecture_sessions_count = 0
+    lab_courses_count = 0
+    lecture_courses_count = 0
     total_required_periods = 0
     inferred_groups = {
         str(g.get("id") or g.get("group_id") or "").strip()
@@ -238,8 +242,10 @@ def compute_dashboard_metrics(raw_data: Dict[str, Any]) -> Dict[str, int]:
         rtype = str(sub.get("room_type") or sub.get("required_room_type") or "classroom").strip().lower()
         if rtype in ("lab", "laboratory") or duration > 1:
             lab_sessions_count += sessions
+            lab_courses_count += 1
         else:
             lecture_sessions_count += sessions
+            lecture_courses_count += 1
 
     distinct_days = {
         str(s.get("day") or "").strip()
@@ -249,6 +255,8 @@ def compute_dashboard_metrics(raw_data: Dict[str, Any]) -> Dict[str, int]:
 
     return {
         "total_subjects": len(subjects),
+        "lab_courses_count": lab_courses_count,
+        "lecture_courses_count": lecture_courses_count,
         "total_faculty": len(faculty),
         "total_rooms": len(rooms),
         "classrooms_count": classrooms_count,
@@ -260,6 +268,220 @@ def compute_dashboard_metrics(raw_data: Dict[str, Any]) -> Dict[str, int]:
         "total_required_periods": total_required_periods,
         "total_slots": len(slots),
         "working_days_count": len(distinct_days),
+    }
+
+
+def compute_workload_breakdowns(raw_data: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, int]]]:
+    """
+    Computes live weekly session and required-period totals per faculty member
+    and per student group from `raw_data`. Always includes configured faculty
+    and student groups even when their active subject count drops to 0.
+    """
+    faculty_loads: Dict[str, Dict[str, int]] = {}
+    group_loads: Dict[str, Dict[str, int]] = {}
+
+    if not isinstance(raw_data, dict):
+        return {"faculty": faculty_loads, "groups": group_loads}
+
+    for f in raw_data.get("faculty") or []:
+        if isinstance(f, dict):
+            fid = str(f.get("id") or f.get("faculty_id") or "").strip()
+            if fid:
+                faculty_loads[fid] = {"subjects": 0, "sessions": 0, "periods": 0}
+
+    for g in raw_data.get("groups") or []:
+        if isinstance(g, dict):
+            gid = str(g.get("id") or g.get("group_id") or "").strip()
+            if gid:
+                group_loads[gid] = {"subjects": 0, "sessions": 0, "periods": 0}
+
+    for sub in raw_data.get("subjects") or []:
+        if not isinstance(sub, dict):
+            continue
+        fid = str(sub.get("faculty_id") or sub.get("faculty") or "").strip()
+        gid = str(sub.get("group_id") or sub.get("student_group") or "").strip()
+        sessions = sub.get("weekly_sessions", sub.get("required_sessions", 1))
+        duration = sub.get("duration", 1)
+        if not isinstance(sessions, int) or isinstance(sessions, bool) or sessions < 0:
+            sessions = 0
+        if not isinstance(duration, int) or isinstance(duration, bool) or duration < 1:
+            duration = 1
+        periods = sessions * duration
+
+        if fid:
+            bucket = faculty_loads.setdefault(fid, {"subjects": 0, "sessions": 0, "periods": 0})
+            bucket["subjects"] += 1
+            bucket["sessions"] += sessions
+            bucket["periods"] += periods
+        if gid:
+            bucket = group_loads.setdefault(gid, {"subjects": 0, "sessions": 0, "periods": 0})
+            bucket["subjects"] += 1
+            bucket["sessions"] += sessions
+            bucket["periods"] += periods
+
+    return {"faculty": faculty_loads, "groups": group_loads}
+
+
+def delete_subject_from_dataset(
+    raw_data: Dict[str, Any],
+    subject_id: str,
+    group_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Safely deletes a single subject or laboratory course from a deep copy of
+    `raw_data` without mutating the caller's dictionary or removing shared
+    entities (faculty, student groups, classrooms, laboratories, slots, or
+    equipment).
+
+    Matching policy:
+      - Identifies the target subject by its stable `subject_id` (`id` / `subject_id`).
+      - When `group_id` is supplied (recommended when multiple student sections
+        share the same course code, e.g., `AIML` for `CSE_5A` and `CSE_5B`),
+        removes ONLY the exact `(subject_id, group_id)` entry.
+      - Also removes any optional subject-specific entries in `raw_data['tasks']`
+        if that raw key exists.
+      - Handles missing/nonexistent IDs gracefully without raising an exception.
+    """
+    target_id = str(subject_id or "").strip()
+    target_grp = str(group_id).strip() if group_id is not None and str(group_id).strip() else None
+
+    if not isinstance(raw_data, dict):
+        return {
+            "deleted": False,
+            "subject": None,
+            "removed_index": None,
+            "updated_data": raw_data,
+            "remaining_subjects": 0,
+            "validation_report": validate_input_data(raw_data),
+            "message": "Active scheduling dataset is invalid.",
+        }
+
+    updated = copy.deepcopy(raw_data)
+    subjects = list(updated.get("subjects") or [])
+
+    if not target_id:
+        return {
+            "deleted": False,
+            "subject": None,
+            "removed_index": None,
+            "updated_data": updated,
+            "remaining_subjects": len(subjects),
+            "validation_report": validate_input_data(updated),
+            "message": "Subject ID cannot be empty.",
+        }
+
+    remove_idx: Optional[int] = None
+    for idx, sub in enumerate(subjects):
+        if not isinstance(sub, dict):
+            continue
+        existing_id = str(sub.get("id") or sub.get("subject_id") or "").strip()
+        existing_grp = str(sub.get("group_id") or sub.get("student_group") or "").strip()
+        if existing_id != target_id:
+            continue
+        if target_grp is not None and existing_grp != target_grp:
+            continue
+        remove_idx = idx
+        break
+
+    if remove_idx is None:
+        qualifier = f" for group '{target_grp}'" if target_grp else ""
+        return {
+            "deleted": False,
+            "subject": None,
+            "removed_index": None,
+            "updated_data": updated,
+            "remaining_subjects": len(subjects),
+            "validation_report": validate_input_data(updated),
+            "message": f"Subject '{target_id}'{qualifier} is no longer available in the active dataset.",
+        }
+
+    removed_subject = subjects.pop(remove_idx)
+    updated["subjects"] = subjects
+
+    # Clean up optional raw subject-specific task entries if present
+    if isinstance(updated.get("tasks"), list):
+        removed_grp = str(removed_subject.get("group_id") or removed_subject.get("student_group") or "").strip()
+        updated["tasks"] = [
+            t for t in updated["tasks"]
+            if not (
+                isinstance(t, dict)
+                and str(t.get("subject_id") or "").strip() == target_id
+                and (
+                    not removed_grp
+                    or str(t.get("group_id") or t.get("student_group") or "").strip() == removed_grp
+                )
+            )
+        ]
+
+    sub_name = str(removed_subject.get("name") or target_id).strip()
+    report = validate_input_data(updated)
+    return {
+        "deleted": True,
+        "subject": removed_subject,
+        "removed_index": remove_idx,
+        "updated_data": updated,
+        "remaining_subjects": len(subjects),
+        "validation_report": report,
+        "message": f"{sub_name} ({target_id}) deleted successfully.",
+    }
+
+
+def restore_subject_to_dataset(
+    raw_data: Dict[str, Any],
+    subject_entry: Dict[str, Any],
+    index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Restores a previously deleted subject entry into a deep copy of `raw_data`
+    at its original index (if provided), preventing duplicate `(subject_id, group_id)`
+    entries.
+    """
+    if not isinstance(raw_data, dict) or not isinstance(subject_entry, dict):
+        return {
+            "restored": False,
+            "updated_data": raw_data,
+            "message": "No valid subject record available to restore.",
+        }
+
+    updated = copy.deepcopy(raw_data)
+    subjects = list(updated.get("subjects") or [])
+    sub_copy = copy.deepcopy(subject_entry)
+    sub_id = str(sub_copy.get("id") or sub_copy.get("subject_id") or "").strip()
+    sub_grp = str(sub_copy.get("group_id") or sub_copy.get("student_group") or "").strip()
+    sub_name = str(sub_copy.get("name") or sub_id).strip()
+
+    if not sub_id:
+        return {
+            "restored": False,
+            "updated_data": updated,
+            "message": "Cannot restore subject without a valid Subject ID.",
+        }
+
+    for existing in subjects:
+        if not isinstance(existing, dict):
+            continue
+        ex_id = str(existing.get("id") or existing.get("subject_id") or "").strip()
+        ex_grp = str(existing.get("group_id") or existing.get("student_group") or "").strip()
+        if ex_id == sub_id and ex_grp == sub_grp:
+            return {
+                "restored": False,
+                "updated_data": updated,
+                "message": f"Subject '{sub_name} ({sub_id})' for group '{sub_grp}' already exists in the active dataset.",
+            }
+
+    if isinstance(index, int):
+        insert_pos = max(0, min(index, len(subjects)))
+        subjects.insert(insert_pos, sub_copy)
+    else:
+        subjects.append(sub_copy)
+
+    updated["subjects"] = subjects
+    return {
+        "restored": True,
+        "subject": sub_copy,
+        "updated_data": updated,
+        "validation_report": validate_input_data(updated),
+        "message": f"{sub_name} ({sub_id}) restored successfully.",
     }
 
 
